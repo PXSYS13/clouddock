@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/events"
 	"github.com/PXSYS13/clouddock/internal/indexer"
+	"github.com/PXSYS13/clouddock/internal/oauth"
 	"github.com/PXSYS13/clouddock/internal/provider"
 	"github.com/PXSYS13/clouddock/internal/provider/all"
 	"github.com/PXSYS13/clouddock/internal/replicator"
@@ -45,6 +48,8 @@ type App struct {
 	vault      *security.Vault
 	bus        *events.Bus
 	netguard   *security.NetGuard
+	oauthMgr   *oauth.Manager
+	bwLimiter  *provider.BandwidthLimiter
 	registry   *provider.Registry
 	indexer    *indexer.Indexer
 	syncer     *syncer.Engine
@@ -53,6 +58,9 @@ type App struct {
 	taskMgr    *scheduler.TaskManager
 	scheduler  *scheduler.Scheduler
 	watcher    *scheduler.FolderWatcher
+
+	settingsMu              sync.RWMutex
+	preserveVersionsDefault bool
 
 	mu        sync.RWMutex
 	started   bool
@@ -146,25 +154,41 @@ func New(cfg config.Config) (*App, error) {
 		return nil, fmt.Errorf("load netguard rules: %w", err)
 	}
 
+	bwLimitKBps := cfg.BandwidthLimitKBps
+	if bwLimitKBps <= 0 {
+		if rawBW, sErr := st.GetSetting(initCtx, settingBandwidthLimitKBps); sErr == nil {
+			if parsed, pErr := strconv.Atoi(strings.TrimSpace(rawBW)); pErr == nil && parsed > 0 {
+				bwLimitKBps = parsed
+			}
+		}
+	}
+	preserveVersions := false
+	if rawPV, sErr := st.GetSetting(initCtx, settingPreserveVersions); sErr == nil {
+		preserveVersions = strings.EqualFold(strings.TrimSpace(rawPV), "true")
+	}
+
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	a := &App{
-		cfg:        cfg,
-		startedAt:  time.Now().UTC(),
-		bootToken:  bootToken,
-		store:      st,
-		vault:      vault,
-		bus:        bus,
-		netguard:   ng,
-		registry:   all.NewRegistry(),
-		indexer:    indexer.New(st, bus),
-		syncer:     syncer.New(st, bus),
-		replicator: replicator.New(st, bus),
-		dedup:      dedup.New(st, vault, bus),
-		taskMgr:    scheduler.NewTaskManager(bus),
-		bgCtx:      bgCtx,
-		bgCancel:   bgCancel,
-		srvErrCh:   make(chan error, 1),
+		cfg:                     cfg,
+		startedAt:               time.Now().UTC(),
+		bootToken:               bootToken,
+		store:                   st,
+		vault:                   vault,
+		bus:                     bus,
+		netguard:                ng,
+		oauthMgr:                oauth.NewManager(vault),
+		bwLimiter:               provider.NewDynamicBandwidthLimiter(bwLimitKBps),
+		preserveVersionsDefault: preserveVersions,
+		registry:                all.NewRegistry(),
+		indexer:                 indexer.New(st, bus),
+		syncer:                  syncer.New(st, bus),
+		replicator:              replicator.New(st, bus),
+		dedup:                   dedup.New(st, vault, bus),
+		taskMgr:                 scheduler.NewTaskManager(bus),
+		bgCtx:                   bgCtx,
+		bgCancel:                bgCancel,
+		srvErrCh:                make(chan error, 1),
 	}
 
 	a.scheduler = scheduler.NewScheduler(st, a, bus)
@@ -402,12 +426,49 @@ func (a *App) URL() string {
 	if a.cfg.TLSCert != "" && a.cfg.TLSKey != "" {
 		scheme = "https"
 	}
-	return scheme + "://" + a.Addr()
+	addr := a.Addr()
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+		if cleanHost == "" || cleanHost == "0.0.0.0" || cleanHost == "::" {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	return scheme + "://" + addr
+}
+
+// ErrCh returns a channel that receives any fatal HTTP server exit error after Start.
+func (a *App) ErrCh() <-chan error {
+	return a.srvErrCh
 }
 
 // BootToken returns the per-boot 64-character hex CSRF token injected into the WebUI.
 func (a *App) BootToken() string {
 	return a.bootToken
+}
+
+// OAuthManager returns the application's OAuth2 PKCE flow manager.
+func (a *App) OAuthManager() *oauth.Manager {
+	return a.oauthMgr
+}
+
+// BandwidthLimiter returns the shared global transfer rate limiter.
+func (a *App) BandwidthLimiter() *provider.BandwidthLimiter {
+	return a.bwLimiter
+}
+
+// BuildProvider instantiates a configured StorageProvider by endpoint ID (including E2EE crypt wrappers).
+func (a *App) BuildProvider(ctx context.Context, endpointID string) (provider.StorageProvider, domain.Endpoint, error) {
+	return a.buildProvider(ctx, endpointID)
+}
+
+// SupportedProviders returns a sorted list of all supported provider kinds (19 direct + crypt).
+func (a *App) SupportedProviders() []domain.ProviderKind {
+	kinds := a.registry.SupportedKinds()
+	if !slices.Contains(kinds, domain.ProviderCrypt) {
+		kinds = append(kinds, domain.ProviderCrypt)
+	}
+	slices.Sort(kinds)
+	return kinds
 }
 
 // TriggerJob implements scheduler.TaskRunner, running a scheduled SyncJob and waiting
@@ -488,7 +549,7 @@ func loadNetGuardRulesOnStartup(ctx context.Context, st *store.Store, ng *securi
 	}
 
 	for _, ep := range endpoints {
-		if ep.Kind == domain.ProviderLocal || hasEndpointRule[ep.ID] {
+		if ep.Kind == domain.ProviderLocal || ep.Kind == domain.ProviderCrypt || hasEndpointRule[ep.ID] {
 			continue
 		}
 		defaultHosts, allowLAN := security.ProviderDefaultHosts(ep.Kind, ep.Config)

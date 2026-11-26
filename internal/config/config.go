@@ -8,21 +8,22 @@ import (
 )
 
 const (
-	Version     = "0.1.0"
+	Version     = "0.2.0"
 	DefaultAddr = "127.0.0.1:8090"
 )
 
 type Config struct {
-	Addr         string
-	DataDir      string
-	LogDir       string
-	NoBrowser    bool
-	LANMode      bool
-	APIToken     string
-	TLSCert      string
-	TLSKey       string
-	MaxWorkers   int
-	VaultPassEnv string
+	Addr               string
+	DataDir            string
+	LogDir             string
+	NoBrowser          bool
+	LANMode            bool
+	APIToken           string
+	TLSCert            string
+	TLSKey             string
+	MaxWorkers         int
+	BandwidthLimitKBps int
+	VaultPassEnv       string
 }
 
 func Default() Config {

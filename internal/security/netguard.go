@@ -216,12 +216,16 @@ func (g *NetGuard) SyncEndpointRules(endpointID string, hosts []string, allowLAN
 		if !ok {
 			continue
 		}
+		ruleAllowLAN := allowLAN
+		if ruleAllowLAN && strings.HasPrefix(pattern, "*.") && !isLANHost(strings.TrimPrefix(pattern, "*.")) {
+			ruleAllowLAN = false
+		}
 		kept = append(kept, domain.NetGuardRule{
 			ID:          fmt.Sprintf("ep:%s:%d", endpointID, i),
 			EndpointID:  endpointID,
 			HostPattern: pattern,
 			Ports:       ports,
-			AllowLANIP:  allowLAN,
+			AllowLANIP:  ruleAllowLAN,
 			Enabled:     true,
 			Reason:      "endpoint",
 			CreatedAt:   now,
@@ -791,65 +795,117 @@ func ProviderDefaultHosts(kind domain.ProviderKind, cfg map[string]string) ([]st
 		return nil, false
 
 	case domain.ProviderYaDisk:
-		hosts := []string{
+		return cloudProviderDefaults([]string{
 			"cloud-api.yandex.net:443",
 			"oauth.yandex.ru:443",
 			"downloader.disk.yandex.ru:443",
 			"*.disk.yandex.net:443",
 			"*.dst.yandex.net:443",
 			"*.storage.yandex.net:443",
-		}
-		lanDetected := false
-		for _, key := range []string{"base_url", "endpoint", "url"} {
-			if custom := firstNonEmpty(cfg, key); custom != "" {
-				if hp, host, ok := normalizeEndpointHostPort(custom, "443"); ok {
-					hosts = appendUnique(hosts, hp)
-					if isLANHost(host) {
-						lanDetected = true
-					}
-				}
-			}
-		}
-		return hosts, parseOptionalBool(cfg, "allow_lan", lanDetected)
+		}, cfg, "base_url")
 
 	case domain.ProviderGDrive:
-		hosts := []string{
+		return cloudProviderDefaults([]string{
 			"www.googleapis.com:443",
 			"oauth2.googleapis.com:443",
 			"accounts.google.com:443",
 			"*.googleusercontent.com:443",
-		}
-		lanDetected := false
-		for _, key := range []string{"api_base_url", "upload_base_url", "token_url", "base_url", "endpoint", "url"} {
-			if custom := firstNonEmpty(cfg, key); custom != "" {
-				if hp, host, ok := normalizeEndpointHostPort(custom, "443"); ok {
-					hosts = appendUnique(hosts, hp)
-					if isLANHost(host) {
-						lanDetected = true
-					}
-				}
-			}
-		}
-		return hosts, parseOptionalBool(cfg, "allow_lan", lanDetected)
+		}, cfg, "api_base_url", "upload_base_url", "token_url")
 
 	case domain.ProviderDropbox:
-		hosts := []string{
+		return cloudProviderDefaults([]string{
 			"api.dropboxapi.com:443",
 			"content.dropboxapi.com:443",
 			"www.dropbox.com:443",
-		}
-		lanDetected := false
-		for _, key := range []string{"api_base_url", "content_base_url", "token_url", "base_url", "endpoint", "url"} {
-			if custom := firstNonEmpty(cfg, key); custom != "" {
-				if hp, host, ok := normalizeEndpointHostPort(custom, "443"); ok {
-					hosts = appendUnique(hosts, hp)
-					if isLANHost(host) {
-						lanDetected = true
-					}
-				}
+		}, cfg, "api_base_url", "content_base_url", "token_url")
+
+	case domain.ProviderOneDrive:
+		return cloudProviderDefaults([]string{
+			"graph.microsoft.com:443",
+			"login.microsoftonline.com:443",
+			"*.sharepoint.com:443",
+			"*.1drv.com:443",
+			"*.livefilestore.com:443",
+		}, cfg, "api_base_url", "token_url")
+
+	case domain.ProviderMega:
+		return cloudProviderDefaults([]string{
+			"g.api.mega.co.nz:443",
+			"*.mega.co.nz:443",
+			"*.mega.nz:443",
+			"*.userstorage.mega.co.nz:443",
+		}, cfg, "api_url")
+
+	case domain.ProviderB2:
+		return cloudProviderDefaults([]string{
+			"api.backblazeb2.com:443",
+			"*.backblazeb2.com:443",
+		}, cfg, "api_url")
+
+	case domain.ProviderPCloud:
+		return cloudProviderDefaults([]string{
+			"api.pcloud.com:443",
+			"eapi.pcloud.com:443",
+			"*.pcloud.com:443",
+		}, cfg, "base_url")
+
+	case domain.ProviderBox:
+		return cloudProviderDefaults([]string{
+			"api.box.com:443",
+			"upload.box.com:443",
+			"dl.boxcloud.com:443",
+			"*.boxcloud.com:443",
+		}, cfg, "api_base_url", "upload_base_url", "token_url")
+
+	case domain.ProviderGCS:
+		return cloudProviderDefaults([]string{
+			"storage.googleapis.com:443",
+			"oauth2.googleapis.com:443",
+		}, cfg, "api_base_url", "upload_base_url", "token_url")
+
+	case domain.ProviderAzureBlob:
+		if rawEndpoint := firstNonEmpty(cfg, "endpoint_url", "endpoint", "url"); rawEndpoint != "" {
+			hp, host, ok := normalizeEndpointHostPort(rawEndpoint, "443")
+			if !ok {
+				return nil, parseOptionalBool(cfg, "allow_lan", false)
 			}
+			return []string{hp}, parseOptionalBool(cfg, "allow_lan", isLANHost(host))
 		}
-		return hosts, parseOptionalBool(cfg, "allow_lan", lanDetected)
+		accountName := strings.ToLower(firstNonEmpty(cfg, "account_name", "account"))
+		if accountName == "" || strings.ContainsAny(accountName, "/*:@ \t\r\n") || strings.Contains(accountName, "..") {
+			return nil, parseOptionalBool(cfg, "allow_lan", false)
+		}
+		host := accountName + ".blob.core.windows.net"
+		return []string{net.JoinHostPort(host, "443")}, parseOptionalBool(cfg, "allow_lan", false)
+
+	case domain.ProviderSeafile:
+		raw := firstNonEmpty(cfg, "base_url", "url", "endpoint", "host")
+		if raw == "" {
+			return nil, parseOptionalBool(cfg, "allow_lan", false)
+		}
+		defaultPort := firstNonEmpty(cfg, "port")
+		if defaultPort == "" {
+			defaultPort = "443"
+		}
+		hp, host, ok := normalizeEndpointHostPort(raw, defaultPort)
+		if !ok {
+			return nil, parseOptionalBool(cfg, "allow_lan", false)
+		}
+		return []string{hp}, parseOptionalBool(cfg, "allow_lan", isLANHost(host))
+
+	case domain.ProviderKoofr:
+		raw := firstNonEmpty(cfg, "base_url", "url", "endpoint", "host")
+		if raw == "" {
+			return []string{"app.koofr.net:443"}, parseOptionalBool(cfg, "allow_lan", false)
+		}
+		hp, host, ok := normalizeEndpointHostPort(raw, "443")
+		if !ok {
+			return nil, parseOptionalBool(cfg, "allow_lan", false)
+		}
+		return []string{hp}, parseOptionalBool(cfg, "allow_lan", isLANHost(host))
+
+	case domain.ProviderCrypt:
+		return nil, false
 
 	case domain.ProviderWebDAV:
 		raw := firstNonEmpty(cfg, "url", "endpoint", "base_url", "host")
@@ -879,6 +935,9 @@ func ProviderDefaultHosts(kind domain.ProviderKind, cfg map[string]string) ([]st
 
 	case domain.ProviderSFTP:
 		return hostPortProviderDefaults(cfg, "22")
+
+	case domain.ProviderSMB:
+		return hostPortProviderDefaults(cfg, "445")
 
 	case domain.ProviderS3:
 		bucket := strings.TrimSpace(cfg["bucket"])
@@ -918,6 +977,37 @@ func ProviderDefaultHosts(kind domain.ProviderKind, cfg map[string]string) ([]st
 	default:
 		return nil, false
 	}
+}
+
+func cloudProviderDefaults(baseHosts []string, cfg map[string]string, customKeys ...string) ([]string, bool) {
+	var customHosts []string
+	lanDetected := false
+	for _, key := range customKeys {
+		if custom := firstNonEmpty(cfg, key); custom != "" {
+			if hp, host, ok := normalizeEndpointHostPort(custom, "443"); ok {
+				customHosts = appendUnique(customHosts, hp)
+				if isLANHost(host) {
+					lanDetected = true
+				}
+			}
+		}
+	}
+	if len(customHosts) == 0 {
+		// Never enable allowLAN on default public/wildcard cloud hosts.
+		return slices.Clone(baseHosts), false
+	}
+	allowLAN := parseOptionalBool(cfg, "allow_lan", lanDetected)
+	if lanDetected || allowLAN {
+		// When custom endpoint overrides target a LAN/loopback host (e.g. test/proxy server),
+		// return ONLY the custom override host(s) so allowLAN=true is never combined with
+		// public wildcard hosts (*.sharepoint.com, *.backblazeb2.com, etc.).
+		return customHosts, allowLAN
+	}
+	hosts := slices.Clone(baseHosts)
+	for _, hp := range customHosts {
+		hosts = appendUnique(hosts, hp)
+	}
+	return hosts, false
 }
 
 func hostOnlyProviderDefaults(cfg map[string]string, defaultPort string) ([]string, bool) {
@@ -977,6 +1067,8 @@ func normalizeEndpointHostPort(raw, fallbackPort string) (hostPort, host string,
 				p = "990"
 			case "sftp", "ssh":
 				p = "22"
+			case "smb":
+				p = "445"
 			default:
 				p = fallbackPort
 			}

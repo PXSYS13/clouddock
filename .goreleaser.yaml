@@ -1,0 +1,52 @@
+version: 2
+
+project_name: clouddock
+
+before:
+  hooks:
+    - go mod tidy
+    - go test -count=1 ./...
+
+builds:
+  - id: clouddock
+    main: ./cmd/clouddock
+    binary: clouddock
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - windows
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - SECURITY.md
+      - LICENSE
+      - start.bat
+      - start.sh
+      - start.command
+
+checksum:
+  name_template: "SHA256SUMS.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"

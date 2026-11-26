@@ -12,13 +12,23 @@ func TestNewRegistryRegistersAllProviders(t *testing.T) {
 	reg := NewRegistry()
 	kinds := reg.SupportedKinds()
 	want := []domain.ProviderKind{
+		domain.ProviderAzureBlob,
+		domain.ProviderB2,
+		domain.ProviderBox,
 		domain.ProviderDropbox,
 		domain.ProviderFTP,
 		domain.ProviderFTPS,
+		domain.ProviderGCS,
 		domain.ProviderGDrive,
+		domain.ProviderKoofr,
 		domain.ProviderLocal,
+		domain.ProviderMega,
+		domain.ProviderOneDrive,
+		domain.ProviderPCloud,
 		domain.ProviderS3,
+		domain.ProviderSeafile,
 		domain.ProviderSFTP,
+		domain.ProviderSMB,
 		domain.ProviderWebDAV,
 		domain.ProviderYaDisk,
 	}

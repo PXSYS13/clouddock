@@ -126,6 +126,7 @@ func TestTaskManagerFailureAndPanic(t *testing.T) {
 	failID := tm.Start(context.Background(), "backup", "job-2", "run-2", func(ctx context.Context, update func(domain.TaskProgress)) error {
 		return wantErr
 	})
+	//lint:ignore SA1012 intentionally verify Start(nil, ...) defaults to context.Background()
 	panicID := tm.Start(nil, "panic_test", "job-3", "run-3", func(ctx context.Context, update func(domain.TaskProgress)) error {
 		panic("boom")
 	})

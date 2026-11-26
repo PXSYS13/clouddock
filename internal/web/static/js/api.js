@@ -196,6 +196,13 @@ export const api = {
     }
     return asList(await apiFetch(`/api/v1/security/logs${qs(params)}`), 'logs', 'entries');
   },
+
+  // Presets, Settings & OAuth2 PKCE
+  listPresets: async () => asList(await apiFetch('/api/v1/presets'), 'presets'),
+  getSettings: () => apiFetch('/api/v1/settings'),
+  updateSettings: (payload) => apiFetch('/api/v1/settings', { method: 'PATCH', body: payload }),
+  startOAuth: (kind, payload) =>
+    apiFetch(`/api/v1/oauth/${encodeURIComponent(kind)}/start`, { method: 'POST', body: payload }),
 };
 
 // Fetch-based SSE client so X-CloudDock-Token and X-CloudDock-UI are sent on every stream request.

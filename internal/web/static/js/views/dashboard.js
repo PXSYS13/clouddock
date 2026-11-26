@@ -30,6 +30,7 @@ export function renderDashboard(root, app) {
     runs: [],
     secStatus: null,
     secLogs: [],
+    settings: null,
   };
 
   const kpiHost = el('section', { className: 'kpi-grid' });
@@ -89,13 +90,14 @@ export function renderDashboard(root, app) {
       quotaHost.appendChild(loadingState('Загрузка хранилищ и квот…'));
     }
 
-    const [statusRes, endpointsRes, pinnedRes, runsRes, secStatusRes, secLogsRes] = await Promise.allSettled([
+    const [statusRes, endpointsRes, pinnedRes, runsRes, secStatusRes, secLogsRes, settingsRes] = await Promise.allSettled([
       api.status(),
       api.listEndpoints(),
       api.listPinned(),
       api.listRuns(12),
       api.getSecurityStatus(),
       api.listSecurityLogs('ALL', 200),
+      api.getSettings(),
     ]);
 
     if (destroyed) {
@@ -109,6 +111,7 @@ export function renderDashboard(root, app) {
       ['история запусков', runsRes],
       ['безопасность', secStatusRes],
       ['журнал сети', secLogsRes],
+      ['настройки передачи', settingsRes],
     ].filter(([, r]) => r.status === 'rejected');
 
     if (failed.length > 0) {
@@ -123,6 +126,7 @@ export function renderDashboard(root, app) {
     state.runs = runsRes.status === 'fulfilled' ? runsRes.value : [];
     state.secStatus = secStatusRes.status === 'fulfilled' ? secStatusRes.value : null;
     state.secLogs = secLogsRes.status === 'fulfilled' ? secLogsRes.value : [];
+    state.settings = settingsRes.status === 'fulfilled' ? settingsRes.value : null;
 
     await app.refreshTasks();
     if (destroyed) {
@@ -170,6 +174,9 @@ export function renderDashboard(root, app) {
       sec.netguard?.blocked ??
       state.secLogs.filter((l) => String(l.decision).toUpperCase() === 'BLOCK').length;
 
+    const limitKbps = Number(state.settings?.bandwidth_limit_kbps ?? st.bandwidth_limit_kbps ?? 0);
+    const limitBadge = limitKbps > 0 ? badge(`Лимит скорости: ${formatBytes(limitKbps * 1024)}/с`, 'cyan') : null;
+
     const cards = [
       {
         label: 'Хранилищ',
@@ -188,6 +195,7 @@ export function renderDashboard(root, app) {
         iconName: 'hardDrive',
         value: formatBytes(indexedBytes),
         meta: `Файлов в индексе: ${Number(indexedFiles).toLocaleString('ru-RU')}`,
+        extra: limitBadge,
       },
       {
         label: 'Сетевой замок',
@@ -205,6 +213,7 @@ export function renderDashboard(root, app) {
           el('div', { className: 'kpi-top' }, el('span', { text: c.label }), icon(c.iconName, 'cd-icon-sm')),
           el('div', { className: 'kpi-value', text: c.value }),
           el('div', { className: 'kpi-meta', text: c.meta }),
+          c.extra ? el('div', { className: 'tags-row' }, c.extra) : null,
         ),
       );
     }
@@ -250,11 +259,11 @@ export function renderDashboard(root, app) {
         onClick: () => app.navigate('#/dedup'),
       },
       {
-        title: 'Подключить личный NAS (FTP/SFTP/WebDAV)',
-        desc: 'Мастер подключения домашнего сервера или NAS по SFTP (TOFU), FTPS или WebDAV',
+        title: 'Подключить личный NAS (SMB / SFTP / FTPS / WebDAV / Seafile)',
+        desc: 'Мастер подключения домашнего сервера или NAS по SMB, SFTP (TOFU), FTPS, WebDAV или Seafile',
         iconName: 'server',
         iconTone: 'quick-action-icon-cyan',
-        onClick: () => app.navigate('#/storages', { openAdd: true, presetKind: 'sftp', nasMode: true }),
+        onClick: () => app.navigate('#/storages', { openAdd: true, presetKind: 'smb', nasMode: true }),
       },
     ];
 
@@ -285,6 +294,7 @@ export function renderDashboard(root, app) {
     clear(activeHost);
     const active = app.getActiveTasks();
 
+    const limitKbps = Number(state.settings?.bandwidth_limit_kbps ?? state.status?.bandwidth_limit_kbps ?? 0);
     activeHost.appendChild(
       el(
         'div',
@@ -295,7 +305,12 @@ export function renderDashboard(root, app) {
           el('h2', { className: 'card-title' }, icon('jobs', 'cd-icon-sm'), 'Активные задачи'),
           el('p', { className: 'card-subtitle', text: 'Живой прогресс операций синхронизации, индексации и Fan-Out репликации' }),
         ),
-        badge(active.length > 0 ? `Выполняется: ${active.length}` : 'Нет активных задач', active.length > 0 ? 'cyan' : ''),
+        el(
+          'div',
+          { className: 'btn-row' },
+          limitKbps > 0 ? badge(`Лимит: ${formatBytes(limitKbps * 1024)}/с`, 'cyan') : null,
+          badge(active.length > 0 ? `Выполняется: ${active.length}` : 'Нет активных задач', active.length > 0 ? 'cyan' : ''),
+        ),
       ),
     );
 
@@ -469,7 +484,19 @@ export function renderDashboard(root, app) {
             el(
               'div',
               { className: 'storage-title-wrap' },
-              el('span', { className: 'storage-icon' }, icon(ep.kind === 'local' ? 'hardDrive' : ep.kind === 'sftp' || ep.kind === 'ftp' || ep.kind === 'ftps' ? 'server' : 'cloud')),
+              el(
+                'span',
+                { className: 'storage-icon' },
+                icon(
+                  ep.kind === 'local'
+                    ? 'hardDrive'
+                    : ep.kind === 'crypt'
+                      ? 'lock'
+                      : ep.kind === 'smb' || ep.kind === 'sftp' || ep.kind === 'ftp' || ep.kind === 'ftps' || ep.kind === 'seafile'
+                        ? 'server'
+                        : 'cloud',
+                ),
+              ),
               el(
                 'div',
                 {},

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/PXSYS13/clouddock/internal/domain"
+	"github.com/PXSYS13/clouddock/internal/oauth"
 )
 
 const (
@@ -89,7 +90,7 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
-		if isAPIPath(r.URL.Path) {
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/oauth/callback" {
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -426,6 +427,14 @@ func mapDomainError(err error) (status int, code string, msg string) {
 		return http.StatusLocked, "vault_locked", "Хранилище секретов Vault заблокировано"
 	case errors.Is(err, domain.ErrUnsupported):
 		return http.StatusNotImplemented, "unsupported", "Операция не поддерживается провайдером"
+	case errors.Is(err, oauth.ErrUnsupportedProvider):
+		return http.StatusBadRequest, "oauth_unsupported", "Провайдер не поддерживает OAuth2"
+	case errors.Is(err, oauth.ErrInvalidState):
+		return http.StatusBadRequest, "oauth_invalid_state", "Параметр state OAuth2 недействителен или уже использован"
+	case errors.Is(err, oauth.ErrStateExpired):
+		return http.StatusBadRequest, "oauth_state_expired", "Сессия авторизации OAuth2 истекла"
+	case errors.Is(err, oauth.ErrTokenExchange):
+		return http.StatusBadGateway, "oauth_token_exchange_failed", "Не удалось обменять код авторизации OAuth2 на токен"
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "timeout", "Превышено время ожидания операции"
 	default:

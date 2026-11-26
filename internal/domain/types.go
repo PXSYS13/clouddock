@@ -5,21 +5,35 @@ import "time"
 type ProviderKind string
 
 const (
-	ProviderLocal   ProviderKind = "local"
-	ProviderWebDAV  ProviderKind = "webdav"
-	ProviderFTP     ProviderKind = "ftp"
-	ProviderFTPS    ProviderKind = "ftps"
-	ProviderSFTP    ProviderKind = "sftp"
-	ProviderS3      ProviderKind = "s3"
-	ProviderYaDisk  ProviderKind = "yadisk"
-	ProviderGDrive  ProviderKind = "gdrive"
-	ProviderDropbox ProviderKind = "dropbox"
+	ProviderLocal     ProviderKind = "local"
+	ProviderWebDAV    ProviderKind = "webdav"
+	ProviderFTP       ProviderKind = "ftp"
+	ProviderFTPS      ProviderKind = "ftps"
+	ProviderSFTP      ProviderKind = "sftp"
+	ProviderSMB       ProviderKind = "smb"
+	ProviderS3        ProviderKind = "s3"
+	ProviderYaDisk    ProviderKind = "yadisk"
+	ProviderGDrive    ProviderKind = "gdrive"
+	ProviderDropbox   ProviderKind = "dropbox"
+	ProviderOneDrive  ProviderKind = "onedrive"
+	ProviderMega      ProviderKind = "mega"
+	ProviderB2        ProviderKind = "b2"
+	ProviderPCloud    ProviderKind = "pcloud"
+	ProviderBox       ProviderKind = "box"
+	ProviderAzureBlob ProviderKind = "azureblob"
+	ProviderGCS       ProviderKind = "gcs"
+	ProviderSeafile   ProviderKind = "seafile"
+	ProviderKoofr     ProviderKind = "koofr"
+	ProviderCrypt     ProviderKind = "crypt"
 )
 
 func (k ProviderKind) Valid() bool {
 	switch k {
 	case ProviderLocal, ProviderWebDAV, ProviderFTP, ProviderFTPS,
-		ProviderSFTP, ProviderS3, ProviderYaDisk, ProviderGDrive, ProviderDropbox:
+		ProviderSFTP, ProviderSMB, ProviderS3, ProviderYaDisk,
+		ProviderGDrive, ProviderDropbox, ProviderOneDrive, ProviderMega,
+		ProviderB2, ProviderPCloud, ProviderBox, ProviderAzureBlob,
+		ProviderGCS, ProviderSeafile, ProviderKoofr, ProviderCrypt:
 		return true
 	default:
 		return false
@@ -29,10 +43,12 @@ func (k ProviderKind) Valid() bool {
 type HashAlgo string
 
 const (
-	HashNone    HashAlgo = ""
-	HashSHA256  HashAlgo = "sha256"
-	HashMD5     HashAlgo = "md5"
-	HashDropbox HashAlgo = "dropbox_content_hash"
+	HashNone     HashAlgo = ""
+	HashSHA256   HashAlgo = "sha256"
+	HashMD5      HashAlgo = "md5"
+	HashSHA1     HashAlgo = "sha1"
+	HashDropbox  HashAlgo = "dropbox_content_hash"
+	HashQuickXor HashAlgo = "quickxor"
 )
 
 type SyncMode string

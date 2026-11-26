@@ -5,48 +5,58 @@
 ## 1. Нулевая телеметрия и Сетевой замок (`NetGuard`)
 
 - **Default-Deny при старте:** пока вы не добавили ни одного облака или NAS, CloudDock физически не может открыть ни одного исходящего TCP/HTTP соединения.
-- **Единая точка выхода:** все провайдеры (`webdav`, `ftp`, `sftp`, `s3`, `yadisk`, `gdrive`, `dropbox`) обязаны открывать соединения только через `internal/security/netguard.go`. Использование `http.DefaultClient`, `http.Get`, `net.Dial`, `tls.Dial` запрещено автоматическим AST-тестом (`internal/security/arch_guard_test.go`).
+- **Единая точка выхода:** все 19 сетевых и локальных бэкендов (`webdav`, `ftp`, `ftps`, `sftp`, `smb`, `s3`, `yadisk`, `gdrive`, `dropbox`, `onedrive`, `mega`, `b2`, `pcloud`, `box`, `azureblob`, `gcs`, `seafile`, `koofr`) и обмен кодов `internal/oauth` обязаны открывать соединения исключительно через `internal/security/netguard.go`. Использование `http.DefaultClient`, `http.Get`, `net.Dial`, `tls.Dial` запрещено автоматическим AST-тестом (`internal/security/arch_guard_test.go`).
 - **Защита от DNS Rebinding и SSRF:**
   - DNS-резолвинг выполняется один раз внутри `NetGuard.DialContext` с последующим подключением строго к проверенному IP.
   - Link-local и cloud metadata адреса (`169.254.0.0/16`, `fe80::/10`), multicast и зарезервированные диапазоны блокируются всегда.
-  - Локальные/LAN адреса (`127.0.0.0/8`, RFC1918, `100.64.0.0/10`) блокируются по умолчанию и разрешаются только для явно добавленных пользователем NAS-подключений (`allow_lan_ip = true`).
-  - HTTP-редиректы проверяются через `NetGuard` на каждом шаге (не более 5 переходов, запрет даунгрейда HTTPS -> HTTP); при переходе на другой хост заголовки `Authorization`, `Cookie`, `Proxy-Authorization`, `X-Amz-Security-Token` автоматически удаляются.
+  - Широкие CIDR-маски (`0.0.0.0/0`, `::/0`, префиксы короче `/8` для IPv4 и `/32` для IPv6) и wildcard-шаблоны уровня TLD (`*.com`) отклоняются на входе.
+  - Локальные/LAN адреса (`127.0.0.0/8`, RFC1918, `100.64.0.0/10`) блокируются по умолчанию и разрешаются только для явно добавленных пользователем NAS-подключений (`allow_lan_ip = true`). Self-SSRF на порт самого CloudDock заблокирован всегда.
+  - HTTP-редиректы проверяются через `NetGuard` на каждом шаге (не более 5 переходов, запрет даунгрейда HTTPS -> HTTP); при переходе на другой хост заголовки `Authorization`, `Cookie`, `Proxy-Authorization`, `X-Amz-Security-Token` автоматически удаляются. Подписанные URL скачивания/загрузки (Яндекс.Диск, pCloud, Seafile, OneDrive Upload Session) никогда не получают `Authorization`-заголовок.
 - **Прозрачный журнал (`logs/network.log`):** каждое разрешённое (`ALLOW`) и заблокированное (`BLOCK`) соединение пишется в JSONL-файл без query-параметров и заголовков авторизации и отображается вживую на экране **«Безопасность и сеть»**.
 
-## 2. Хранилище учётных данных (`Vault`)
+## 2. Хранилище учётных данных (`Vault`) и Zero-Knowledge E2EE (`crypt`)
 
-- Пароли, S3-ключи, SSH-ключи и OAuth-токены никогда не сохраняются в открытом виде в SQLite или JSON.
-- Шифрование: **AES-256-GCM** (96-битный CSPRNG nonce на каждую запись, 128-битный тег аутентификации) с раздельными ключами через **HKDF-SHA256** (`credKey`, `planKey`, `oauthKey`).
-- **AAD-привязка:** каждая зашифрованная запись связана с контекстом `v1|<endpointID>|<field>`, что не позволяет подменить шифртекст между разными хранилищами в базе.
-- **Права доступа к ключу `data/vault.key`:**
-  - Linux / macOS: права `0600` (только владелец).
-  - Windows: защищённый NTFS DACL (`PROTECTED_DACL_SECURITY_INFORMATION`) с доступом только текущему SID пользователя и удалением унаследованных прав.
-- **Защита от утечек в логи и API:** секреты обёрнуты в `SecretString` (форматируется как `"[REDACTED]"`), SQLite работает с `PRAGMA secure_delete = ON`, REST API никогда не возвращает пароли/токены браузеру.
+- **Хранилище секретов (`internal/security/vault.go`):**
+  - Пароли, S3/B2/Azure-ключи, SSH-ключи, Service Account JSON, E2EE-парольные фразы и OAuth-токены никогда не сохраняются в открытом виде в SQLite или JSON.
+  - Шифрование: **AES-256-GCM** (96-битный CSPRNG nonce на каждую запись, 128-битный тег аутентификации) с раздельными ключами через **HKDF-SHA256** (`credKey`, `planKey`, `oauthKey`).
+  - **AAD-привязка:** каждая зашифрованная запись связана с контекстом `v1|<endpointID>|<field>`, что не позволяет подменить шифртекст между разными хранилищами в базе.
+  - **Права доступа к ключу `data/vault.key`:** `0600` (Linux/macOS) или защищённый NTFS DACL (`PROTECTED_DACL_SECURITY_INFORMATION`) только для текущего SID пользователя (Windows).
+  - **Защита от утечек:** секреты обёрнуты в `SecretString` (`"[REDACTED]"`), SQLite работает с `PRAGMA secure_delete = ON`, REST API никогда не возвращает пароли/токены браузеру.
+- **Клиентское E2EE-шифрование контейнера (`internal/provider/crypt`):**
+  - Мастер-ключ выводится из парольной фразы пользователя через **Argon2id** (RFC 9106: `time=3, memory=64 MiB, threads=4`) и разделяется через **HKDF-SHA256** на `dataRootKey` и `nameKey`; для каждого файла выводится уникальный ключ из 16-байтной случайной соли в заголовке `CDCRYPT1`.
+  - Файлы шифруются чанками по 64 KiB (**AES-256-GCM**) с привязкой индекса чанка и флага конца файла (`finalFlag`) в AAD — защищает от обрезания, перестановки и подмены блоков.
+  - В режиме `standard` имена сегментов пути шифруются детерминированно (SIV-конструкция `HMAC-SHA256 + AES-256-GCM` в `base32hex`). При `Close()` ключевой материал затирается через `clear(...)`.
 
-## 3. Защита локальной ФС и протоколов
+## 3. OAuth2 PKCE и защита локальной ФС и протоколов
 
-- **Локальные папки (`internal/provider/local`):** все операции чтения/записи изолированы через Go 1.27 `os.OpenRoot`, блокируются симлинки, Windows NTFS junctions, UNC-пути (`\\host\share`), NTFS Alternate Data Streams (`file:ads`) и зарезервированные имена (`CON`, `NUL`, `COM1`..`LPT9`).
-- **Самозащита `data/`:** каталог `data/` (содержащий `vault.key` и `clouddock.db`) принудительно исключён из индексации и выгрузки.
-- **Входящие списки от облаков:** каждый путь, полученный от удалённого сервера (WebDAV, FTP, SFTP, S3, GDrive, Dropbox, Yandex), проходит строгий `ValidateRelPath` до записи на диск.
-- **SFTP (личный NAS):** `ssh.InsecureIgnoreHostKey()` полностью запрещён. Поддерживается двухшаговый **TOFU-зонд (`ProbeHostKey`)** — получение SHA-256 отпечатка ключа сервера выполняется на этапе KEX до отправки пароля/ключа, после чего отпечаток фиксируется (`host_key_fingerprint`).
-- **FTP / FTPS:** по умолчанию требуется Explicit/Implicit FTPS (TLS 1.2+) с `DialWithTrustPasvIP(false)` (защита от FTP PASV bounce) и опциональной привязкой SHA-256 отпечатка сертификата. Незашифрованный FTP включается только явной галочкой с предупреждением.
+- **OAuth2 Authorization Code + PKCE S256 (`internal/oauth`):** 32-байтный CSPRNG `code_verifier`, вызов `code_challenge_method=S256`, одноразовый HMAC-подписанный `state` с TTL 5 минут (защита от replay и CSRF), строгая проверка локального `redirect_uri`, `Cache-Control: no-store` на `/oauth/callback` и жёстко заданный относительный редирект `/#/storages?...` (защита от Open Redirect).
+- **Локальные папки (`internal/provider/local`):** операции изолированы через Go 1.27 `os.OpenRoot`, блокируются симлинки, Windows NTFS junctions, UNC-пути (`\\host\share`, `\/host\share`, `/\host\share`), NT-пути (`\??\`), NTFS Alternate Data Streams (`file:ads`) и зарезервированные имена (`CON`, `NUL`, `COM1`..`LPT9`). Флаг `allow_unc` запрещён на уровне API.
+- **Самозащита `data/`:** каталог `data/` (содержащий `vault.key` и `clouddock.db`) принудительно исключён из индексации, выгрузки и `ArchivePull`.
+- **Входящие списки от облаков:** каждый путь, полученный от любого из 19 удалённых провайдеров, проходит строгий `ValidateRelPath` до записи на диск.
+- **SFTP (личный NAS):** `ssh.InsecureIgnoreHostKey()` полностью запрещён. Двухшаговый **TOFU-зонд (`ProbeHostKey`)** получает SHA-256 отпечаток на этапе KEX до отправки пароля/ключа.
+- **SMB2/SMB3 (личный NAS):** TCP-соединение открывается строго через `NetGuard.DialContext` и передаётся в `smb2.Dialer.DialContext`; атомарная запись через временный файл и запрет следования симлинкам.
+- **FTP / FTPS:** по умолчанию требуется Explicit/Implicit FTPS (TLS 1.2+) с `DialWithTrustPasvIP(false)` и опциональной привязкой SHA-256 отпечатка сертификата. Незашифрованный FTP включается только явной галочкой с предупреждением.
 
 ## 4. Защита WebUI и локального API
 
-- Сервер слушает строго `127.0.0.1:8090` (переключение в LAN-режим требует явного флага `--lan` и API-токена).
-- **Анти-DNS-Rebinding:** `HostAllowlistMiddleware` отклоняет запросы с чужим заголовком `Host` кодом `403` даже на `GET /`.
-- **Анти-CSRF:** комбинация стандартного Go 1.27 `http.CrossOriginProtection`, одноразового токена запуска `X-CloudDock-Token` (в `<meta name="clouddock-token">`, `Cache-Control: no-store`) и заголовка `X-CloudDock-UI: 1`.
-- **Строгий CSP и защита от Stored XSS:** `default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`. Во всём фронтенде запрещены `innerHTML`, inline-скрипты и внешние CDN — имена файлов и путей выводятся исключительно через `.textContent`.
+- Сервер слушает строго `127.0.0.1:8090`. В режиме `--lan` токен `bootToken` **не внедряется** в `index.html` и **не принимается** middleware — работает исключительно `Authorization: Bearer <APIToken>`.
+- **Анти-DNS-Rebinding:** `HostAllowlistMiddleware` отклоняет запросы с чужим заголовком `Host` кодом `403` на всех маршрутах (включая `GET /` и `GET /oauth/callback`).
+- **Анти-CSRF:** комбинация Go 1.27 `http.CrossOriginProtection`, одноразового токена запуска `X-CloudDock-Token` (`Cache-Control: no-store`) и заголовка `X-CloudDock-UI: 1`.
+- **Строгий CSP и защита от Stored XSS:** `default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`. Во всём фронтенде запрещены `innerHTML`, inline-скрипты, inline-стили и внешние CDN — это проверяется автоматическим тестом `TestStaticSecurityAndCSPAudit`.
 
 ## 5. Защита от случайной потери данных
 
-- **Удаление дублей (`minKeep >= 1`):** серверный инвариант запрещает удалять все копии файла в группе (`422 ErrLastCopyProtected`). Удаление всегда двухфазное (Dry-Run план с HMAC-SHA256 подписью + одноразовое погашение `ConsumeActionPlan`) с предварительной живой проверкой `Stat` выживающей копии прямо перед удалением.
-- **Предохранитель Mirror Sync:** при зеркалировании, если источник внезапно пуст (например, отвалился внешний диск/NAS) или к удалению запланировано более 25% файлов, срабатывает предохранитель (`safety_valve_triggered`) и блокирует выполнение до явного подтверждения.
+- **Удаление дублей (`minKeep >= 1`):** серверный инвариант запрещает удалять все копии файла в группе (`422 ErrLastCopyProtected`). Удаление всегда двухфазное (Dry-Run план с HMAC-SHA256 подписью + одноразовое погашение `ConsumeActionPlan`) с предварительной живой проверкой `Stat` выживающей копии прямо перед удалением и защитой от параллельного TOCTOU.
+- **Предохранитель Mirror Sync:** при зеркалировании (`mirror_up` и `mirror_down`), если источник внезапно пуст или к удалению запланировано более 25% файлов, срабатывает предохранитель (`safety_valve_triggered`).
+- **Версионирование (`.clouddock_versions`):** опциональная защита сохраняет предыдущую копию файла в `.clouddock_versions/<UTC_TS>/<relPath>` перед перезаписью или удалением.
+- **Честная верификация SHA-256:** `syncer` и `replicator` доверяют серверному SHA-256 только у провайдеров с нативным SHA-256 (`local`, `yadisk`, `pcloud`); для остальных выполняется контрольное перечитывание `Open()`.
 
 ## Как проверить самостоятельно
 
 ```bash
-go test -count=1 ./internal/security/... ./internal/web/... ./internal/api/...
+CGO_ENABLED=0 go test -count=1 ./internal/security/... ./internal/web/... ./internal/api/... ./internal/oauth/... ./internal/provider/crypt/...
+staticcheck ./...
+govulncheck ./...
 ```
 
 Проверьте файл `logs/network.log` во время работы программы — там фиксируется каждое сетевое обращение с указанием хоста, IP и решения (`ALLOW` / `BLOCK`).

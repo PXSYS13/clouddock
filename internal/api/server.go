@@ -31,6 +31,7 @@ func NewHandler(svc Service, bus *events.Bus, staticHandler http.Handler, cfg Se
 	guardedAPI := APIGuardMiddleware(cfg)(apiMux)
 	rootMux.Handle("/api/", guardedAPI)
 	rootMux.Handle("/api", guardedAPI)
+	rootMux.HandleFunc("GET /oauth/callback", s.handleOAuthCallback)
 
 	if staticHandler == nil {
 		staticHandler = http.NotFoundHandler()
@@ -110,4 +111,10 @@ func (s *server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/security/rules", s.handleCreateSecurityRule)
 	mux.HandleFunc("DELETE /api/v1/security/rules/{id}", s.handleDeleteSecurityRule)
 	mux.HandleFunc("GET /api/v1/security/logs", s.handleListSecurityLogs)
+
+	// Presets, Settings & OAuth2 PKCE
+	mux.HandleFunc("GET /api/v1/presets", s.handleListPresets)
+	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
+	mux.HandleFunc("PATCH /api/v1/settings", s.handleUpdateSettings)
+	mux.HandleFunc("POST /api/v1/oauth/{kind}/start", s.handleOAuthStart)
 }

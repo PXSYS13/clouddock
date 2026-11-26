@@ -20,16 +20,21 @@ import {
 export function renderSecurity(root, app) {
   let destroyed = false;
   let secStatus = null;
+  let settings = { bandwidth_limit_kbps: 0, preserve_versions_default: false };
+  let settingsLoaded = false;
+  let settingsLoadError = '';
   let rules = [];
   let logs = [];
   let decisionFilter = 'ALL';
   let livePaused = false;
 
   const kpiHost = el('section', { className: 'kpi-grid' });
+  const settingsCard = el('section', { className: 'card stack' });
   const rulesCard = el('section', { className: 'card stack' });
   const logsCard = el('section', { className: 'card stack' });
 
   root.appendChild(kpiHost);
+  root.appendChild(settingsCard);
   root.appendChild(rulesCard);
   root.appendChild(logsCard);
 
@@ -64,15 +69,18 @@ export function renderSecurity(root, app) {
   loadAll();
 
   async function loadAll() {
+    clear(settingsCard);
     clear(rulesCard);
     clear(logsCard);
+    settingsCard.appendChild(loadingState('Загрузка настроек передачи…'));
     rulesCard.appendChild(loadingState('Загрузка правил NetGuard…'));
     logsCard.appendChild(loadingState('Чтение журнала logs/network.log…'));
 
-    const [stRes, rulesRes, logsRes] = await Promise.allSettled([
+    const [stRes, rulesRes, logsRes, settingsRes] = await Promise.allSettled([
       api.getSecurityStatus(),
       api.listSecurityRules(),
       api.listSecurityLogs(decisionFilter, 200),
+      api.getSettings(),
     ]);
     if (destroyed) {
       return;
@@ -82,6 +90,7 @@ export function renderSecurity(root, app) {
       ['статус безопасности', stRes],
       ['правила NetGuard', rulesRes],
       ['журнал сети', logsRes],
+      ['настройки передачи', settingsRes],
     ].filter(([, r]) => r.status === 'rejected');
 
     if (failed.length > 0) {
@@ -93,10 +102,208 @@ export function renderSecurity(root, app) {
     secStatus = stRes.status === 'fulfilled' ? stRes.value : null;
     rules = rulesRes.status === 'fulfilled' ? rulesRes.value : [];
     logs = logsRes.status === 'fulfilled' ? logsRes.value : [];
+    if (settingsRes.status === 'fulfilled' && settingsRes.value) {
+      settingsLoaded = true;
+      settingsLoadError = '';
+      settings = {
+        bandwidth_limit_kbps: Number(settingsRes.value.bandwidth_limit_kbps) || 0,
+        preserve_versions_default: Boolean(settingsRes.value.preserve_versions_default),
+      };
+    } else {
+      settingsLoaded = false;
+      settingsLoadError =
+        settingsRes.status === 'rejected'
+          ? settingsRes.reason?.message || 'ошибка запроса'
+          : 'сервер вернул пустой ответ';
+    }
 
     renderStatusCards();
+    renderSettingsCard();
     renderRulesTable();
     renderLogsTable();
+  }
+
+  function renderSettingsCard() {
+    clear(settingsCard);
+    if (!settingsLoaded) {
+      settingsCard.appendChild(
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title' }, icon('jobs', 'cd-icon-sm'), 'Лимит скорости и версионирование'),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Глобальное ограничение канала для всех загрузок/скачиваний и защита от перезаписи старых версий файлов',
+            }),
+          ),
+          badge('Ошибка загрузки', 'danger'),
+        ),
+      );
+      settingsCard.appendChild(
+        el(
+          'div',
+          { className: 'alert alert-danger' },
+          icon('alert', 'cd-icon-sm'),
+          el('span', {
+            text: `Не удалось загрузить настройки передачи (${settingsLoadError || 'ошибка запроса'}). Сохранение отключено, чтобы не перезаписать текущие значения нулями.`,
+          }),
+        ),
+      );
+      settingsCard.appendChild(
+        el(
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            { type: 'button', className: 'btn btn-primary', on: { click: () => loadAll() } },
+            icon('refresh', 'cd-icon-sm'),
+            'Повторить',
+          ),
+        ),
+      );
+      return;
+    }
+    const currentKbps = Math.max(0, Number(settings.bandwidth_limit_kbps) || 0);
+    const preserveVersions = Boolean(settings.preserve_versions_default);
+
+    const limitInput = el('input', {
+      className: 'input mono',
+      type: 'number',
+      min: '0',
+      step: '64',
+      value: String(currentKbps),
+      placeholder: '0 = без лимита',
+    });
+
+    const versionsCb = el('input', {
+      type: 'checkbox',
+      checked: preserveVersions,
+    });
+
+    const quickOptions = [
+      { kbps: 0, label: 'Без лимита' },
+      { kbps: 1024, label: '1 МБ/с (1024)' },
+      { kbps: 5120, label: '5 МБ/с (5120)' },
+      { kbps: 20480, label: '20 МБ/с (20480)' },
+    ];
+
+    const chipButtons = [];
+    const syncChipStates = () => {
+      const val = Math.max(0, Math.round(Number(limitInput.value) || 0));
+      for (const item of chipButtons) {
+        item.btn.classList.toggle('is-active', val === item.kbps);
+      }
+    };
+
+    const chipsBar = el('div', { className: 'chip-bar' });
+    for (const opt of quickOptions) {
+      const btn = el('button', {
+        type: 'button',
+        className: currentKbps === opt.kbps ? 'chip is-active' : 'chip',
+        text: opt.label,
+        on: {
+          click: () => {
+            limitInput.value = String(opt.kbps);
+            syncChipStates();
+          },
+        },
+      });
+      chipButtons.push({ kbps: opt.kbps, btn });
+      chipsBar.appendChild(btn);
+    }
+    limitInput.addEventListener('input', syncChipStates);
+
+    const saveBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary',
+        on: {
+          click: async () => {
+            const rawVal = Number(limitInput.value);
+            if (!Number.isFinite(rawVal) || rawVal < 0) {
+              toast('Лимит скорости должен быть неотрицательным числом (КБ/с)', 'warn');
+              return;
+            }
+            const nextKbps = Math.round(rawVal);
+            const nextVersions = Boolean(versionsCb.checked);
+            saveBtn.disabled = true;
+            try {
+              const updated = await api.updateSettings({
+                bandwidth_limit_kbps: nextKbps,
+                preserve_versions_default: nextVersions,
+              });
+              settings = {
+                bandwidth_limit_kbps: Number(updated?.bandwidth_limit_kbps ?? nextKbps) || 0,
+                preserve_versions_default: Boolean(updated?.preserve_versions_default ?? nextVersions),
+              };
+              toast('Настройки передачи и версионирования сохранены', 'ok');
+              renderSettingsCard();
+            } catch (err) {
+              toast(err.message || 'Не удалось сохранить настройки', 'danger');
+              saveBtn.disabled = false;
+            }
+          },
+        },
+      },
+      icon('check', 'cd-icon-sm'),
+      'Сохранить настройки',
+    );
+
+    settingsCard.appendChild(
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h2', { className: 'card-title' }, icon('jobs', 'cd-icon-sm'), 'Лимит скорости и версионирование'),
+          el('p', {
+            className: 'card-subtitle',
+            text: 'Глобальное ограничение канала для всех загрузок/скачиваний и защита от перезаписи старых версий файлов',
+          }),
+        ),
+        el(
+          'div',
+          { className: 'tags-row' },
+          badge(currentKbps > 0 ? `Лимит: ${currentKbps} КБ/с` : 'Без лимита скорости', currentKbps > 0 ? 'cyan' : 'ok'),
+          badge(preserveVersions ? 'Версии: вкл' : 'Версии: выкл', preserveVersions ? 'ok' : ''),
+        ),
+      ),
+    );
+
+    settingsCard.appendChild(
+      el(
+        'div',
+        { className: 'form-grid' },
+        el(
+          'div',
+          { className: 'form-field' },
+          el('label', { className: 'form-label', text: 'Ограничение скорости (КБ/с, 0 = без лимита)' }),
+          limitInput,
+        ),
+        el(
+          'div',
+          { className: 'form-field' },
+          el('label', { className: 'form-label', text: 'Быстрый выбор лимита' }),
+          chipsBar,
+        ),
+      ),
+    );
+
+    settingsCard.appendChild(
+      el(
+        'label',
+        { className: 'checkbox-row' },
+        versionsCb,
+        el('span', { text: 'Сохранять старые версии файлов (.clouddock_versions)' }),
+      ),
+    );
+
+    settingsCard.appendChild(el('div', { className: 'btn-row' }, saveBtn));
   }
 
   function renderStatusCards() {
@@ -406,10 +613,29 @@ export function renderSecurity(root, app) {
               toast('Укажите шаблон хоста или IP-адрес', 'warn');
               return;
             }
-            const ports = portsIn.value
-              .split(/[,\s]+/)
-              .map((s) => Number(s.trim()))
-              .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
+            const rawPorts = portsIn.value.trim();
+            const ports = [];
+            if (rawPorts) {
+              const tokens = rawPorts.split(/[,\s]+/).filter(Boolean);
+              if (tokens.length === 0) {
+                toast('Некорректный порт: укажите числа от 1 до 65535 через запятую', 'warn');
+                return;
+              }
+              for (const token of tokens) {
+                if (!/^\d+$/.test(token)) {
+                  toast('Некорректный порт: укажите числа от 1 до 65535 через запятую', 'warn');
+                  return;
+                }
+                const n = Number(token);
+                if (!Number.isInteger(n) || n < 1 || n > 65535) {
+                  toast('Некорректный порт: укажите числа от 1 до 65535 через запятую', 'warn');
+                  return;
+                }
+                if (!ports.includes(n)) {
+                  ports.push(n);
+                }
+              }
+            }
 
             saveBtn.disabled = true;
             try {

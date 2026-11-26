@@ -12,6 +12,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,7 +28,9 @@ import (
 	"github.com/PXSYS13/clouddock/internal/app"
 	"github.com/PXSYS13/clouddock/internal/config"
 	"github.com/PXSYS13/clouddock/internal/domain"
+	"github.com/PXSYS13/clouddock/internal/oauth"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/store"
 )
 
 var metaTokenRE = regexp.MustCompile(`<meta\s+name="clouddock-token"\s+content="([^"]+)"`)
@@ -1225,4 +1229,673 @@ func TestApp_SecurityAuditRegressions(t *testing.T) {
 			t.Fatalf("CreateEndpoint(AllowedHosts=%q) unexpectedly succeeded", badCIDR)
 		}
 	}
+}
+
+func TestApp_V02_PresetsSettingsCryptE2EEVersioningAndOAuthPKCE(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	logDir := filepath.Join(tmp, "logs")
+	baseDir := filepath.Join(tmp, "encrypted-backing")
+	srcDir := filepath.Join(tmp, "plain-source")
+	_ = os.MkdirAll(baseDir, 0o755)
+	_ = os.MkdirAll(srcDir, 0o755)
+
+	a, err := app.New(config.Config{
+		Addr:      "127.0.0.1:0",
+		DataDir:   dataDir,
+		LogDir:    logDir,
+		NoBrowser: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = a.Shutdown(ctx)
+	}()
+
+	cli := &testClient{
+		t:         t,
+		baseURL:   a.URL(),
+		bootToken: a.BootToken(),
+		http:      &http.Client{Timeout: 15 * time.Second},
+	}
+
+	// 1. Presets & Status
+	var presetsResp struct {
+		Presets []provider.Preset `json:"presets"`
+	}
+	cli.apiJSON(http.MethodGet, "/api/v1/presets", nil, http.StatusOK, &presetsResp)
+	if len(presetsResp.Presets) < 25 {
+		t.Fatalf("expected >= 25 presets, got %d", len(presetsResp.Presets))
+	}
+
+	var status api.DashboardStatus
+	cli.apiJSON(http.MethodGet, "/api/v1/status", nil, http.StatusOK, &status)
+	if status.ProvidersCount != 20 {
+		t.Fatalf("status.ProvidersCount = %d, want 20", status.ProvidersCount)
+	}
+
+	// 2. Settings (bandwidth limit + preserve versions)
+	bw := 4096
+	pv := true
+	var setResp api.AppSettingsResponse
+	cli.apiJSON(http.MethodPatch, "/api/v1/settings", api.AppSettingsUpdateRequest{
+		BandwidthLimitKBps:      &bw,
+		PreserveVersionsDefault: &pv,
+	}, http.StatusOK, &setResp)
+	if setResp.BandwidthLimitKBps != 4096 || !setResp.PreserveVersionsDefault {
+		t.Fatalf("unexpected settings response: %+v", setResp)
+	}
+	if a.BandwidthLimiter().LimitKBps() != 4096 {
+		t.Fatalf("live BandwidthLimiter = %d, want 4096", a.BandwidthLimiter().LimitKBps())
+	}
+
+	// 3. E2EE Crypt Container wrapping a local endpoint + sync + versioning
+	var baseEP domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Base Local Disk",
+		Kind:   domain.ProviderLocal,
+		Config: map[string]string{"root_path": baseDir},
+	}, http.StatusCreated, &baseEP)
+
+	// Missing passphrase must fail with 400
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Bad Crypt",
+		Kind:   domain.ProviderCrypt,
+		Config: map[string]string{"base_endpoint_id": baseEP.ID},
+	}, http.StatusBadRequest, nil)
+
+	var cryptEP domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name: "Zero-Knowledge Vault",
+		Kind: domain.ProviderCrypt,
+		Config: map[string]string{
+			"base_endpoint_id":    baseEP.ID,
+			"filename_encryption": "standard",
+			"salt":                "clouddock-test-salt",
+		},
+		Credentials: &domain.EndpointCredentials{
+			Passphrase: "correct-horse-battery-staple",
+		},
+	}, http.StatusCreated, &cryptEP)
+
+	// Sync a plaintext file into the E2EE crypt container
+	secretText := "TOP-SECRET-TAX-RETURN-2026-V1"
+	mustWriteFile(t, filepath.Join(srcDir, "finance", "secret-tax.txt"), []byte(secretText))
+
+	var pf domain.PinnedFolder
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned", domain.PinnedFolder{
+		Label:     "Finance",
+		LocalPath: srcDir,
+		Enabled:   true,
+		Targets: []domain.FolderTarget{{
+			EndpointID:     cryptEP.ID,
+			SyncMode:       domain.SyncMirrorUp,
+			ConflictPolicy: domain.ConflictKeepBoth,
+			Enabled:        true,
+		}},
+	}, http.StatusCreated, &pf)
+
+	var syncStart api.TaskStartResponse
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned/"+pf.ID+"/sync", map[string]any{}, http.StatusAccepted, &syncStart)
+	cli.waitTaskCompleted(syncStart.TaskID)
+
+	// Verify underlying disk NEVER exposes plaintext filename OR plaintext bytes!
+	foundEncryptedFile := false
+	_ = filepath.WalkDir(baseDir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(baseDir, p)
+		if strings.Contains(strings.ToLower(rel), "secret-tax") || strings.Contains(strings.ToLower(rel), "finance") {
+			t.Fatalf("E2EE LEAK: plaintext filename visible on backing disk: %q", rel)
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read backing file: %v", rErr)
+		}
+		if bytes.Contains(raw, []byte("TOP-SECRET")) {
+			t.Fatalf("E2EE LEAK: plaintext bytes visible on backing disk in %q", rel)
+		}
+		if bytes.HasPrefix(raw, []byte("CDCRYPT1")) {
+			foundEncryptedFile = true
+		}
+		return nil
+	})
+	if !foundEncryptedFile {
+		t.Fatal("expected at least one CDCRYPT1 encrypted file on backing disk")
+	}
+
+	// Browse crypt endpoint through API -> decrypted names & sizes!
+	var browseResp api.BrowseResponse
+	cli.apiJSON(http.MethodGet, "/api/v1/endpoints/"+cryptEP.ID+"/browse?path=finance", nil, http.StatusOK, &browseResp)
+	if len(browseResp.Entries) != 1 || browseResp.Entries[0].Name != "secret-tax.txt" || browseResp.Entries[0].Size != int64(len(secretText)) {
+		t.Fatalf("unexpected decrypted browse entries: %+v", browseResp.Entries)
+	}
+
+	// Modify file locally and sync again with preserve_versions_default=true -> verify .clouddock_versions created!
+	mustWriteFile(t, filepath.Join(srcDir, "finance", "secret-tax.txt"), []byte("TOP-SECRET-TAX-RETURN-2026-V2-UPDATED"))
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned/"+pf.ID+"/sync", map[string]any{}, http.StatusAccepted, &syncStart)
+	cli.waitTaskCompleted(syncStart.TaskID)
+
+	var rootBrowse api.BrowseResponse
+	cli.apiJSON(http.MethodGet, "/api/v1/endpoints/"+cryptEP.ID+"/browse", nil, http.StatusOK, &rootBrowse)
+	hasVersionsDir := false
+	for _, ent := range rootBrowse.Entries {
+		if ent.IsDir && ent.Name == ".clouddock_versions" {
+			hasVersionsDir = true
+		}
+	}
+	if !hasVersionsDir {
+		t.Fatalf("expected .clouddock_versions directory inside crypt endpoint after overwrite, got: %+v", rootBrowse.Entries)
+	}
+
+	// 4. OAuth2 PKCE S256 Loopback E2E
+	var capturedChallenge string
+	mockOAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		verifier := r.FormValue("code_verifier")
+		if oauth.ComputePKCEChallenge(verifier) != capturedChallenge {
+			http.Error(w, "pkce mismatch", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "live-oauth-access-token",
+			"refresh_token": "live-oauth-refresh-token",
+			"expires_in":    3600,
+			"token_type":    "Bearer",
+		})
+	}))
+	defer mockOAuth.Close()
+
+	if err := a.OAuthManager().SetProviderSpec(oauth.ProviderSpec{
+		Kind:     domain.ProviderOneDrive,
+		AuthURL:  mockOAuth.URL + "/authorize",
+		TokenURL: mockOAuth.URL + "/token",
+		Scopes:   []string{"Files.ReadWrite.All"},
+	}); err != nil {
+		t.Fatalf("SetProviderSpec: %v", err)
+	}
+
+	var startOAuthResp api.OAuthStartAPIResponse
+	cli.apiJSON(http.MethodPost, "/api/v1/oauth/onedrive/start", api.OAuthStartAPIRequest{
+		ClientID: "test-onedrive-client",
+	}, http.StatusOK, &startOAuthResp)
+
+	parsedAuthURL, err := url.Parse(startOAuthResp.AuthURL)
+	if err != nil {
+		t.Fatalf("parse auth_url: %v", err)
+	}
+	capturedChallenge = parsedAuthURL.Query().Get("code_challenge")
+	if capturedChallenge == "" || parsedAuthURL.Query().Get("code_challenge_method") != "S256" {
+		t.Fatalf("missing PKCE S256 params in auth_url: %q", startOAuthResp.AuthURL)
+	}
+
+	// Simulate browser loopback callback (no redirects followed so we inspect 302 Location)
+	noRedirectClient := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	cbURL := a.URL() + "/oauth/callback?state=" + url.QueryEscape(startOAuthResp.State) + "&code=mock-code-xyz"
+	cbResp, err := noRedirectClient.Get(cbURL)
+	if err != nil {
+		t.Fatalf("GET /oauth/callback: %v", err)
+	}
+	_ = cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusFound {
+		t.Fatalf("/oauth/callback status = %d, want 302", cbResp.StatusCode)
+	}
+	loc := cbResp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/#/storages?") || !strings.Contains(loc, "oauth=ok") || !strings.Contains(loc, "kind=onedrive") {
+		t.Fatalf("unexpected OAuth callback redirect: %q", loc)
+	}
+
+	// Replaying the same state MUST fail with oauth=error!
+	replayResp, err := noRedirectClient.Get(cbURL)
+	if err != nil {
+		t.Fatalf("replay GET /oauth/callback: %v", err)
+	}
+	_ = replayResp.Body.Close()
+	if !strings.Contains(replayResp.Header.Get("Location"), "oauth=error") {
+		t.Fatalf("replayed OAuth state did not redirect to oauth=error: %q", replayResp.Header.Get("Location"))
+	}
+}
+
+func TestApp_AuditFixesRegressions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// 1. Fail closed on corrupted Vault ciphertext in UpdateEndpoint, StartOAuth, and CompleteOAuthCallback.
+	t.Run("fail_closed_on_corrupted_vault_ciphertext", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		cfg := config.Config{
+			Addr:      "127.0.0.1:0",
+			DataDir:   filepath.Join(tmp, "data"),
+			LogDir:    filepath.Join(tmp, "logs"),
+			NoBrowser: true,
+		}
+
+		a1, err := app.New(cfg)
+		if err != nil {
+			t.Fatalf("app.New(1): %v", err)
+		}
+		davEP, err := a1.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:        "CorruptDAV",
+			Kind:        domain.ProviderWebDAV,
+			Config:      map[string]string{"url": "https://dav.example.test"},
+			Credentials: &domain.EndpointCredentials{Password: "original-secret"},
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint(dav): %v", err)
+		}
+		oauthEP, err := a1.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:        "CorruptOAuth",
+			Kind:        domain.ProviderOneDrive,
+			Config:      map[string]string{"client_id": "cid-corrupt"},
+			Credentials: &domain.EndpointCredentials{ClientSecret: "secret-1", RefreshToken: "rt-1"},
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint(oauth): %v", err)
+		}
+		if err := a1.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown(1): %v", err)
+		}
+
+		// Corrupt encrypted credentials blobs directly in SQLite.
+		st, err := store.Open(cfg.DBPath())
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		corruptBlob := []byte("corrupted-vault-ciphertext")
+		if err := st.SaveEndpoint(ctx, davEP, corruptBlob); err != nil {
+			t.Fatalf("corrupt davEP: %v", err)
+		}
+		if err := st.SaveEndpoint(ctx, oauthEP, corruptBlob); err != nil {
+			t.Fatalf("corrupt oauthEP: %v", err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("store.Close: %v", err)
+		}
+
+		a2, err := app.New(cfg)
+		if err != nil {
+			t.Fatalf("app.New(2): %v", err)
+		}
+		if err := a2.Start(ctx); err != nil {
+			t.Fatalf("Start(2): %v", err)
+		}
+		defer func() { _ = a2.Shutdown(context.Background()) }()
+
+		// UpdateEndpoint with partial credentials MUST fail closed and not overwrite existing ciphertext.
+		if _, err := a2.UpdateEndpoint(ctx, davEP.ID, api.EndpointUpsertRequest{
+			Name:        "CorruptDAV-Updated",
+			Kind:        domain.ProviderWebDAV,
+			Config:      map[string]string{"url": "https://dav.example.test"},
+			Credentials: &domain.EndpointCredentials{AccessToken: "partial-update"},
+		}); err == nil || !strings.Contains(err.Error(), "decrypt existing endpoint credentials") {
+			t.Fatalf("UpdateEndpoint on corrupted ciphertext err = %v, want decrypt error", err)
+		}
+
+		// StartOAuth on endpoint with corrupted credentials MUST fail closed.
+		if _, err := a2.StartOAuth(ctx, domain.ProviderOneDrive, api.OAuthStartAPIRequest{
+			EndpointID: oauthEP.ID,
+		}); err == nil || !strings.Contains(err.Error(), "decrypt existing endpoint credentials") {
+			t.Fatalf("StartOAuth on corrupted ciphertext err = %v, want decrypt error", err)
+		}
+
+		// CompleteOAuthCallback on existing endpoint with corrupted ciphertext MUST fail closed.
+		mockTok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-tok", "expires_in": 3600})
+		}))
+		defer mockTok.Close()
+		if err := a2.OAuthManager().SetProviderSpec(oauth.ProviderSpec{
+			Kind:     domain.ProviderOneDrive,
+			AuthURL:  mockTok.URL + "/auth",
+			TokenURL: mockTok.URL + "/token",
+		}); err != nil {
+			t.Fatalf("SetProviderSpec: %v", err)
+		}
+		host, portStr, _ := net.SplitHostPort(mockTok.Listener.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+		if _, err := a2.CreateSecurityRule(ctx, domain.NetGuardRule{
+			EndpointID:  oauthEP.ID,
+			HostPattern: host,
+			Ports:       []int{port},
+			AllowLANIP:  true,
+			Enabled:     true,
+		}); err != nil {
+			t.Fatalf("CreateSecurityRule: %v", err)
+		}
+		startResp, err := a2.StartOAuth(ctx, domain.ProviderOneDrive, api.OAuthStartAPIRequest{
+			EndpointID:   oauthEP.ID,
+			ClientSecret: "supplied-secret",
+		})
+		if err != nil {
+			t.Fatalf("StartOAuth with explicit secret: %v", err)
+		}
+		if _, err := a2.CompleteOAuthCallback(ctx, startResp.State, "code-1"); err == nil || !strings.Contains(err.Error(), "decrypt existing endpoint credentials") {
+			t.Fatalf("CompleteOAuthCallback on corrupted ciphertext err = %v, want decrypt error", err)
+		}
+	})
+
+	// 2. CompleteOAuthCallback preserves client_id & region (new & existing) and rejects kind mismatch.
+	t.Run("oauth_callback_preserves_client_id_region_and_checks_kind", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		cfg := config.Config{
+			Addr:      "127.0.0.1:0",
+			DataDir:   filepath.Join(tmp, "data"),
+			LogDir:    filepath.Join(tmp, "logs"),
+			NoBrowser: true,
+		}
+		a, err := app.New(cfg)
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		if err := a.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { _ = a.Shutdown(context.Background()) }()
+
+		mockTok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "pcloud-access",
+				"refresh_token": "pcloud-refresh",
+				"expires_in":    3600,
+			})
+		}))
+		defer mockTok.Close()
+
+		if err := a.OAuthManager().SetProviderSpec(oauth.ProviderSpec{
+			Kind:     domain.ProviderPCloud,
+			AuthURL:  mockTok.URL + "/auth",
+			TokenURL: mockTok.URL + "/token",
+		}); err != nil {
+			t.Fatalf("SetProviderSpec: %v", err)
+		}
+
+		// 2a. New endpoint creation preserves client_id and region.
+		startNew, err := a.StartOAuth(ctx, domain.ProviderPCloud, api.OAuthStartAPIRequest{
+			ClientID: "pcloud-new-cid",
+			Region:   "us",
+		})
+		if err != nil {
+			t.Fatalf("StartOAuth(new): %v", err)
+		}
+		cbNew, err := a.CompleteOAuthCallback(ctx, startNew.State, "code-new")
+		if err != nil {
+			t.Fatalf("CompleteOAuthCallback(new): %v", err)
+		}
+		eps, err := a.ListEndpoints(ctx)
+		if err != nil {
+			t.Fatalf("ListEndpoints: %v", err)
+		}
+		var createdEP *domain.Endpoint
+		for i := range eps {
+			if eps[i].ID == cbNew.EndpointID {
+				createdEP = &eps[i]
+				break
+			}
+		}
+		if createdEP == nil {
+			t.Fatalf("created OAuth endpoint %s not found", cbNew.EndpointID)
+		}
+		if createdEP.Config["client_id"] != "pcloud-new-cid" || createdEP.Config["region"] != "us" {
+			t.Fatalf("new OAuth endpoint config = %+v, want client_id=pcloud-new-cid region=us", createdEP.Config)
+		}
+
+		// 2b. Existing endpoint update preserves/populates client_id and region.
+		existingEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:   "Existing pCloud",
+			Kind:   domain.ProviderPCloud,
+			Config: map[string]string{},
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint(existing): %v", err)
+		}
+		host, portStr, _ := net.SplitHostPort(mockTok.Listener.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+		if _, err := a.CreateSecurityRule(ctx, domain.NetGuardRule{
+			EndpointID:  existingEP.ID,
+			HostPattern: host,
+			Ports:       []int{port},
+			AllowLANIP:  true,
+			Enabled:     true,
+		}); err != nil {
+			t.Fatalf("CreateSecurityRule: %v", err)
+		}
+		startUpd, err := a.StartOAuth(ctx, domain.ProviderPCloud, api.OAuthStartAPIRequest{
+			EndpointID: existingEP.ID,
+			ClientID:   "pcloud-upd-cid",
+			Region:     "eu",
+		})
+		if err != nil {
+			t.Fatalf("StartOAuth(existing): %v", err)
+		}
+		if _, err := a.CompleteOAuthCallback(ctx, startUpd.State, "code-upd"); err != nil {
+			t.Fatalf("CompleteOAuthCallback(existing): %v", err)
+		}
+		eps, _ = a.ListEndpoints(ctx)
+		var updatedEP *domain.Endpoint
+		for i := range eps {
+			if eps[i].ID == existingEP.ID {
+				updatedEP = &eps[i]
+				break
+			}
+		}
+		if updatedEP == nil || updatedEP.Config["client_id"] != "pcloud-upd-cid" || updatedEP.Config["region"] != "eu" {
+			t.Fatalf("updated OAuth endpoint config = %+v, want client_id=pcloud-upd-cid region=eu", updatedEP)
+		}
+
+		// 2c. Kind mismatch before callback completion is rejected.
+		startMismatch, err := a.StartOAuth(ctx, domain.ProviderPCloud, api.OAuthStartAPIRequest{
+			EndpointID: existingEP.ID,
+			ClientID:   "pcloud-upd-cid",
+		})
+		if err != nil {
+			t.Fatalf("StartOAuth(mismatch): %v", err)
+		}
+		if _, err := a.UpdateEndpoint(ctx, existingEP.ID, api.EndpointUpsertRequest{
+			Name:   existingEP.Name,
+			Kind:   domain.ProviderDropbox,
+			Config: map[string]string{},
+		}); err != nil {
+			t.Fatalf("UpdateEndpoint kind switch: %v", err)
+		}
+		if _, err := a.CreateSecurityRule(ctx, domain.NetGuardRule{
+			EndpointID:  existingEP.ID,
+			HostPattern: host,
+			Ports:       []int{port},
+			AllowLANIP:  true,
+			Enabled:     true,
+		}); err != nil {
+			t.Fatalf("CreateSecurityRule after kind switch: %v", err)
+		}
+		if _, err := a.CompleteOAuthCallback(ctx, startMismatch.State, "code-mismatch"); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("CompleteOAuthCallback kind mismatch err = %v, want ErrInvalidInput", err)
+		}
+	})
+
+	// 3. validateCryptEndpoint depth (4 allowed, 5 rejected), root_path validation, and kind-switch passphrase check.
+	t.Run("crypt_depth_root_path_and_kind_switch_passphrase", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		baseDir := filepath.Join(tmp, "base")
+		_ = os.MkdirAll(baseDir, 0o755)
+
+		a, err := app.New(config.Config{
+			Addr:      "127.0.0.1:0",
+			DataDir:   filepath.Join(tmp, "data"),
+			LogDir:    filepath.Join(tmp, "logs"),
+			NoBrowser: true,
+		})
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		defer func() { _ = a.Shutdown(context.Background()) }()
+
+		baseEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:   "base",
+			Kind:   domain.ProviderLocal,
+			Config: map[string]string{"root_path": baseDir},
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint(base): %v", err)
+		}
+
+		// root_path traversal rejected when root_prefix is empty.
+		if _, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:        "bad-root-path-crypt",
+			Kind:        domain.ProviderCrypt,
+			Config:      map[string]string{"base_endpoint_id": baseEP.ID, "root_path": "../escape"},
+			Credentials: &domain.EndpointCredentials{Passphrase: "secret-pass"},
+		}); !errors.Is(err, domain.ErrPathTraversal) {
+			t.Fatalf("crypt with traversal root_path err = %v, want ErrPathTraversal", err)
+		}
+
+		// Nesting depth 4 succeeds and builds cleanly; depth 5 is rejected!
+		parentID := baseEP.ID
+		var level4 domain.Endpoint
+		for lvl := 1; lvl <= 4; lvl++ {
+			ep, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+				Name:        "crypt-" + strconv.Itoa(lvl),
+				Kind:        domain.ProviderCrypt,
+				Config:      map[string]string{"base_endpoint_id": parentID},
+				Credentials: &domain.EndpointCredentials{Passphrase: "pass-" + strconv.Itoa(lvl)},
+			})
+			if err != nil {
+				t.Fatalf("CreateEndpoint(crypt level %d): %v", lvl, err)
+			}
+			parentID = ep.ID
+			level4 = ep
+		}
+		p4, _, err := a.BuildProvider(ctx, level4.ID)
+		if err != nil {
+			t.Fatalf("BuildProvider(depth 4) unexpectedly failed: %v", err)
+		}
+		_ = p4.Close()
+
+		if _, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:        "crypt-5",
+			Kind:        domain.ProviderCrypt,
+			Config:      map[string]string{"base_endpoint_id": level4.ID},
+			Credentials: &domain.EndpointCredentials{Passphrase: "pass-5"},
+		}); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("CreateEndpoint(depth 5) err = %v, want ErrInvalidInput", err)
+		}
+
+		// Updating an existing crypt endpoint without re-sending passphrase succeeds.
+		if _, err := a.UpdateEndpoint(ctx, level4.ID, api.EndpointUpsertRequest{
+			Name:   "crypt-4-renamed",
+			Kind:   domain.ProviderCrypt,
+			Config: map[string]string{"base_endpoint_id": level4.Config["base_endpoint_id"]},
+		}); err != nil {
+			t.Fatalf("UpdateEndpoint(existing crypt without new passphrase): %v", err)
+		}
+
+		// Switching a non-crypt endpoint (even one that already has credentials!) to crypt without passphrase MUST fail.
+		davEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:        "dav-to-crypt",
+			Kind:        domain.ProviderWebDAV,
+			Config:      map[string]string{"url": "https://dav.example.test"},
+			Credentials: &domain.EndpointCredentials{Password: "dav-pass", Passphrase: "old-non-crypt-pass"},
+		})
+		if err != nil {
+			t.Fatalf("CreateEndpoint(dav): %v", err)
+		}
+		if _, err := a.UpdateEndpoint(ctx, davEP.ID, api.EndpointUpsertRequest{
+			Name:   "dav-to-crypt",
+			Kind:   domain.ProviderCrypt,
+			Config: map[string]string{"base_endpoint_id": baseEP.ID},
+		}); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("UpdateEndpoint kind-switch to crypt without passphrase err = %v, want ErrInvalidInput", err)
+		}
+		if _, err := a.UpdateEndpoint(ctx, davEP.ID, api.EndpointUpsertRequest{
+			Name:        "dav-to-crypt",
+			Kind:        domain.ProviderCrypt,
+			Config:      map[string]string{"base_endpoint_id": baseEP.ID},
+			Credentials: &domain.EndpointCredentials{Passphrase: "fresh-crypt-pass"},
+		}); err != nil {
+			t.Fatalf("UpdateEndpoint kind-switch to crypt with passphrase failed: %v", err)
+		}
+	})
+
+	// 4. validateOAuthRedirectURI strictness and URL() wildcard normalization.
+	t.Run("oauth_redirect_uri_hardening_and_wildcard_url", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		a, err := app.New(config.Config{
+			Addr:      "0.0.0.0:0",
+			DataDir:   filepath.Join(tmp, "data"),
+			LogDir:    filepath.Join(tmp, "logs"),
+			LANMode:   true,
+			APIToken:  "tok-redirect-test",
+			NoBrowser: true,
+		})
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		if err := a.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer func() { _ = a.Shutdown(context.Background()) }()
+
+		// Wildcard bind 0.0.0.0 must produce a usable http://127.0.0.1:<port> URL.
+		if !strings.HasPrefix(a.URL(), "http://127.0.0.1:") {
+			t.Fatalf("URL() for 0.0.0.0 bind = %q, want http://127.0.0.1:<port>", a.URL())
+		}
+		_, boundPort, err := net.SplitHostPort(a.Addr())
+		if err != nil {
+			t.Fatalf("SplitHostPort(%q): %v", a.Addr(), err)
+		}
+
+		// Valid loopback redirect URIs succeed.
+		for _, good := range []string{
+			"http://127.0.0.1:" + boundPort + "/oauth/callback",
+			"http://localhost:" + boundPort + "/oauth/callback",
+			"http://[::1]:" + boundPort + "/oauth/callback",
+		} {
+			if _, err := a.StartOAuth(ctx, domain.ProviderOneDrive, api.OAuthStartAPIRequest{
+				ClientID:    "cid-ok",
+				RedirectURI: good,
+			}); err != nil {
+				t.Errorf("StartOAuth(good redirect_uri=%q) err = %v", good, err)
+			}
+		}
+
+		// Wrong port, path, scheme, query, fragment, userinfo, wildcard host, and remote host are rejected.
+		badURIs := []string{
+			"http://127.0.0.1:1/oauth/callback",
+			"http://127.0.0.1:" + boundPort + "/wrong/path",
+			"https://127.0.0.1:" + boundPort + "/oauth/callback",
+			"http://127.0.0.1:" + boundPort + "/oauth/callback?extra=1",
+			"http://127.0.0.1:" + boundPort + "/oauth/callback#frag",
+			"http://user@127.0.0.1:" + boundPort + "/oauth/callback",
+			"http://0.0.0.0:" + boundPort + "/oauth/callback",
+			"http://evil.example:" + boundPort + "/oauth/callback",
+		}
+		for _, bad := range badURIs {
+			if _, err := a.StartOAuth(ctx, domain.ProviderOneDrive, api.OAuthStartAPIRequest{
+				ClientID:    "cid-bad",
+				RedirectURI: bad,
+			}); !errors.Is(err, domain.ErrInvalidInput) {
+				t.Errorf("StartOAuth(bad redirect_uri=%q) err = %v, want ErrInvalidInput", bad, err)
+			}
+		}
+	})
 }

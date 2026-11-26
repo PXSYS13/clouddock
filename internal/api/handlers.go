@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -641,4 +642,92 @@ func (s *server) handleListSecurityLogs(w http.ResponseWriter, r *http.Request) 
 	}{
 		Entries: nonNilSlice(entries),
 	})
+}
+
+// Presets, Settings & OAuth2 PKCE
+
+func (s *server) handleListPresets(w http.ResponseWriter, r *http.Request) {
+	presets := s.svc.ListPresets(r.Context())
+	writeJSON(w, http.StatusOK, struct {
+		Presets []provider.Preset `json:"presets"`
+	}{
+		Presets: nonNilSlice(presets),
+	})
+}
+
+func (s *server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.svc.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var req AppSettingsUpdateRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.BandwidthLimitKBps != nil && *req.BandwidthLimitKBps < 0 {
+		writeError(w, domain.ErrInvalidInput)
+		return
+	}
+	resp, err := s.svc.UpdateSettings(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	kind := domain.ProviderKind(strings.TrimSpace(r.PathValue("kind")))
+	if kind == "" {
+		writeError(w, domain.ErrInvalidInput)
+		return
+	}
+	var req OAuthStartAPIRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	resp, err := s.svc.StartOAuth(r.Context(), kind, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	if strings.TrimSpace(q.Get("error")) != "" {
+		http.Redirect(w, r, "/#/storages?oauth=error&reason=denied", http.StatusFound)
+		return
+	}
+	state := strings.TrimSpace(q.Get("state"))
+	code := strings.TrimSpace(q.Get("code"))
+	if state == "" || code == "" {
+		http.Redirect(w, r, "/#/storages?oauth=error&reason=missing_params", http.StatusFound)
+		return
+	}
+
+	res, err := s.svc.CompleteOAuthCallback(r.Context(), state, code)
+	if err != nil {
+		http.Redirect(w, r, "/#/storages?oauth=error&reason=exchange_failed", http.StatusFound)
+		return
+	}
+
+	params := url.Values{}
+	params.Set("oauth", "ok")
+	if res.Kind != "" {
+		params.Set("kind", string(res.Kind))
+	}
+	if res.EndpointID != "" {
+		params.Set("endpoint_id", res.EndpointID)
+	}
+	http.Redirect(w, r, "/#/storages?"+params.Encode(), http.StatusFound)
 }

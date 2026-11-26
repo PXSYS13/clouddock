@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"slices"
@@ -19,9 +20,12 @@ import (
 
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/security"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 )
+
+var errArchiveSourceNotFound = errors.New("archive source not found")
 
 // Execute applies a previously computed PlanResult across src and dst in safe phases:
 // conflicts recorded -> mkdir top-down -> transfers/moves via bounded errgroup -> deletes bottom-up.
@@ -206,7 +210,7 @@ func (e *Engine) Execute(
 					return nil
 				}
 				shaHex, transferredBytes, execErr := e.execTransferOrMove(
-					ctx, runID, plan, act, src, dst, srcPrefix, dstPrefix, opts.VerifySHA256, maxRetries, tracker,
+					ctx, runID, plan, act, src, dst, srcPrefix, dstPrefix, opts.VerifySHA256, opts.PreserveVersions, maxRetries, opts.TempDir, tracker,
 				)
 				if execErr != nil {
 					if ctx.Err() != nil {
@@ -249,7 +253,7 @@ func (e *Engine) Execute(
 			if ctx.Err() != nil {
 				break
 			}
-			if err := e.execDelete(ctx, plan, act, src, dst, srcPrefix, dstPrefix, maxRetries); err != nil {
+			if err := e.execDelete(ctx, plan, act, src, dst, srcPrefix, dstPrefix, opts.PreserveVersions, maxRetries, opts.TempDir); err != nil {
 				if ctx.Err() != nil {
 					break
 				}
@@ -314,7 +318,7 @@ func (e *Engine) Execute(
 	run.SummaryJSON = string(summaryBytes)
 	run.FinishedAt = e.nowFn()
 	if retErr != nil {
-		run.ErrorMessage = retErr.Error()
+		run.ErrorMessage = provider.ScrubErrorMessage(retErr.Error())
 	}
 
 	if e.store != nil {
@@ -356,7 +360,10 @@ func (e *Engine) recordRunItem(ctx context.Context, item domain.JobRunItem) {
 	if e.store == nil {
 		return
 	}
-	_ = e.store.AddRunItem(context.WithoutCancel(ctx), item)
+	item.ErrorText = provider.ScrubErrorMessage(item.ErrorText)
+	if err := e.store.AddRunItem(context.WithoutCancel(ctx), item); err != nil {
+		slog.Warn("record sync run item failed", "run_id", item.RunID, "rel_path", item.RelPath, "action", item.Action, "err", err)
+	}
 }
 
 func (e *Engine) execMkdir(
@@ -425,15 +432,21 @@ func (e *Engine) execTransferOrMove(
 	src, dst provider.StorageProvider,
 	srcPrefix, dstPrefix string,
 	verifySHA256 bool,
+	preserveVersions bool,
 	maxRetries int,
+	tempDir string,
 	tracker *execTracker,
 ) (string, int64, error) {
 	switch act.Kind {
 	case domain.ActionUpload:
 		if act.Resolution == domain.ConflictKeepBoth && act.RemoteEntry != nil {
 			// Remote is losing side; preserve it into a conflict sibling BEFORE overwriting remote.
-			if err := e.preserveConflictSibling(ctx, runID, plan, act.RelPath, false, dst, dstPrefix, src, srcPrefix, verifySHA256, maxRetries); err != nil {
+			if err := e.preserveConflictSibling(ctx, runID, plan, act.RelPath, false, dst, dstPrefix, src, srcPrefix, verifySHA256, maxRetries, tempDir); err != nil {
 				return "", 0, fmt.Errorf("preserve remote conflict copy for %q: %w", act.RelPath, err)
+			}
+		} else if preserveVersions && act.RemoteEntry != nil && !act.RemoteEntry.IsDir {
+			if archErr := e.archiveExistingVersion(ctx, dst, dstPrefix, act.RelPath, false, maxRetries, tempDir); archErr != nil && !errors.Is(archErr, errArchiveSourceNotFound) {
+				return "", 0, fmt.Errorf("archive previous remote version for %q: %w", act.RelPath, archErr)
 			}
 		}
 		return e.transferFile(ctx, plan, act.RelPath, true, src, srcPrefix, dst, dstPrefix, verifySHA256, maxRetries, tracker)
@@ -441,8 +454,12 @@ func (e *Engine) execTransferOrMove(
 	case domain.ActionDownload:
 		if act.Resolution == domain.ConflictKeepBoth && act.LocalEntry != nil {
 			// Local is losing side; preserve it into a conflict sibling BEFORE overwriting local.
-			if err := e.preserveConflictSibling(ctx, runID, plan, act.RelPath, true, src, srcPrefix, dst, dstPrefix, verifySHA256, maxRetries); err != nil {
+			if err := e.preserveConflictSibling(ctx, runID, plan, act.RelPath, true, src, srcPrefix, dst, dstPrefix, verifySHA256, maxRetries, tempDir); err != nil {
 				return "", 0, fmt.Errorf("preserve local conflict copy for %q: %w", act.RelPath, err)
+			}
+		} else if preserveVersions && act.LocalEntry != nil && !act.LocalEntry.IsDir {
+			if archErr := e.archiveExistingVersion(ctx, src, srcPrefix, act.RelPath, false, maxRetries, tempDir); archErr != nil && !errors.Is(archErr, errArchiveSourceNotFound) {
+				return "", 0, fmt.Errorf("archive previous local version for %q: %w", act.RelPath, archErr)
 			}
 		}
 		return e.transferFile(ctx, plan, act.RelPath, false, dst, dstPrefix, src, srcPrefix, verifySHA256, maxRetries, tracker)
@@ -562,6 +579,7 @@ func (e *Engine) preserveConflictSibling(
 	winnerPrefix string,
 	verifySHA256 bool,
 	maxRetries int,
+	tempDir string,
 ) error {
 	loserSrcPath, err := provider.JoinRel(loserPrefix, relPath)
 	if err != nil {
@@ -575,7 +593,7 @@ func (e *Engine) preserveConflictSibling(
 		shaHex     string
 	)
 	if err := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
-		p, n, sha, entry, spoolErr := spoolProviderFile(ctx, loserProv, loserSrcPath)
+		p, n, sha, entry, spoolErr := spoolProviderFile(ctx, loserProv, loserSrcPath, tempDir)
 		if spoolErr != nil {
 			return spoolErr
 		}
@@ -669,12 +687,12 @@ func (e *Engine) preserveConflictSibling(
 	return nil
 }
 
-// spoolProviderFile streams srcPath from p into a 0600 temp file while computing SHA-256.
+// spoolProviderFile streams srcPath from p into an owner-only temp file while computing SHA-256.
 // The temp file handle is always closed before returning; on error the file is removed.
 func spoolProviderFile(
 	ctx context.Context,
 	p provider.StorageProvider,
-	srcPath string,
+	srcPath, tempDir string,
 ) (spoolPath string, size int64, shaHex string, entry domain.Entry, err error) {
 	rc, ent, openErr := p.Open(ctx, srcPath, 0)
 	if openErr != nil {
@@ -682,12 +700,17 @@ func spoolProviderFile(
 	}
 	defer rc.Close()
 
-	tmp, createErr := os.CreateTemp("", "clouddock-conflict-*")
+	if tempDir != "" {
+		if mkErr := os.MkdirAll(tempDir, 0o700); mkErr != nil {
+			return "", 0, "", domain.Entry{}, fmt.Errorf("create temp spool dir %q: %w", tempDir, mkErr)
+		}
+	}
+
+	tmp, createErr := os.CreateTemp(tempDir, "clouddock-spool-*")
 	if createErr != nil {
-		return "", 0, "", domain.Entry{}, fmt.Errorf("create conflict spool file: %w", createErr)
+		return "", 0, "", domain.Entry{}, fmt.Errorf("create spool file: %w", createErr)
 	}
 	spoolPath = tmp.Name()
-	_ = tmp.Chmod(0o600)
 
 	keep := false
 	defer func() {
@@ -696,13 +719,18 @@ func spoolProviderFile(
 		}
 	}()
 
+	if permErr := security.EnforceOwnerOnlyPerms(spoolPath); permErr != nil {
+		_ = tmp.Close()
+		return "", 0, "", domain.Entry{}, fmt.Errorf("restrict spool file permissions: %w", permErr)
+	}
+
 	h := sha256.New()
 	var n int64
 	var copyErr error
 	func() {
 		defer func() {
 			if closeErr := tmp.Close(); closeErr != nil && copyErr == nil {
-				copyErr = fmt.Errorf("close conflict spool file: %w", closeErr)
+				copyErr = fmt.Errorf("close spool file: %w", closeErr)
 			}
 		}()
 		n, copyErr = io.Copy(io.MultiWriter(tmp, h), &ctxReadWrapper{ctx: ctx, r: rc})
@@ -823,23 +851,43 @@ func (e *Engine) execDelete(
 	act domain.SyncAction,
 	src, dst provider.StorageProvider,
 	srcPrefix, dstPrefix string,
+	preserveVersions bool,
 	maxRetries int,
+	tempDir string,
 ) error {
 	var (
 		delProv   provider.StorageProvider
 		delPrefix string
+		isFile    bool
 	)
 	if act.Kind == domain.ActionDeleteRemote {
 		delProv = dst
 		delPrefix = dstPrefix
+		isFile = act.RemoteEntry != nil && !act.RemoteEntry.IsDir
 	} else {
 		delProv = src
 		delPrefix = srcPrefix
+		isFile = act.LocalEntry != nil && !act.LocalEntry.IsDir
 	}
 
 	fullPath, err := provider.JoinRel(delPrefix, act.RelPath)
 	if err != nil {
 		return err
+	}
+
+	if preserveVersions && isFile {
+		if archErr := e.archiveExistingVersion(ctx, delProv, delPrefix, act.RelPath, true, maxRetries, tempDir); archErr != nil {
+			if !errors.Is(archErr, errArchiveSourceNotFound) {
+				return fmt.Errorf("archive deleted version %q: %w", act.RelPath, archErr)
+			}
+		} else {
+			if e.store != nil {
+				if err := e.store.DeleteSyncState(ctx, plan.PairKey, act.RelPath); err != nil {
+					return fmt.Errorf("delete sync state %q: %w", act.RelPath, err)
+				}
+			}
+			return nil
+		}
 	}
 
 	err = withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
@@ -859,6 +907,161 @@ func (e *Engine) execDelete(
 		}
 	}
 	return nil
+}
+
+// archiveExistingVersion copies or moves an existing file into .clouddock_versions/<UTC_TS>/<relPath>
+// before overwriting or deleting it, protecting users against accidental overwrites and ransomware.
+func (e *Engine) archiveExistingVersion(
+	ctx context.Context,
+	p provider.StorageProvider,
+	prefix, relPath string,
+	moveOriginal bool,
+	maxRetries int,
+	tempDir string,
+) error {
+	srcPath, err := provider.JoinRel(prefix, relPath)
+	if err != nil {
+		return err
+	}
+
+	// Confirm the live source exists before touching archive paths so destination ErrNotFound
+	// can never be mistaken for a missing source.
+	var srcNotFoundErr error
+	if err := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+		_, statErr := p.Stat(ctx, srcPath)
+		if errors.Is(statErr, domain.ErrNotFound) {
+			srcNotFoundErr = fmt.Errorf("%w: %w", errArchiveSourceNotFound, statErr)
+			return nil
+		}
+		if errors.Is(statErr, domain.ErrUnsupported) {
+			return nil
+		}
+		return statErr
+	}); err != nil {
+		return fmt.Errorf("stat archive source %q: %w", srcPath, err)
+	}
+	if srcNotFoundErr != nil {
+		return srcNotFoundErr
+	}
+
+	verPath, err := nextUniqueArchivePath(ctx, p, prefix, relPath, e.nowFn())
+	if err != nil {
+		return err
+	}
+	if parent := provider.ParentRel(verPath); parent != "" {
+		if err := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+			return p.MkdirAll(ctx, parent)
+		}); err != nil {
+			return fmt.Errorf("mkdir archive dir %q: %w", parent, err)
+		}
+	}
+
+	if moveOriginal && p.Capabilities().SupportsServerMove {
+		moveErr := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+			return p.Move(ctx, srcPath, verPath)
+		})
+		if moveErr == nil {
+			return nil
+		}
+		if errors.Is(moveErr, domain.ErrNotFound) {
+			if _, statErr := p.Stat(ctx, srcPath); errors.Is(statErr, domain.ErrNotFound) {
+				return fmt.Errorf("%w: %w", errArchiveSourceNotFound, statErr)
+			}
+		}
+		// Fall through to spool copy + verify + delete if server move failed.
+	}
+
+	var (
+		spoolPath string
+		size      int64
+		shaHex    string
+		ent       domain.Entry
+	)
+	if err := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+		sp, n, sha, entry, spoolErr := spoolProviderFile(ctx, p, srcPath, tempDir)
+		if spoolErr != nil {
+			if errors.Is(spoolErr, domain.ErrNotFound) {
+				srcNotFoundErr = fmt.Errorf("%w: %w", errArchiveSourceNotFound, spoolErr)
+				return nil
+			}
+			return spoolErr
+		}
+		spoolPath = sp
+		size = n
+		shaHex = sha
+		ent = entry
+		return nil
+	}); err != nil {
+		return err
+	}
+	if srcNotFoundErr != nil {
+		return srcNotFoundErr
+	}
+	defer func() { _ = os.Remove(spoolPath) }()
+
+	var putEnt domain.Entry
+	err = withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+		uploaded, putErr := putSpooledFile(ctx, p, verPath, spoolPath, size, provider.PutOptions{
+			ModTime:        ent.ModTime.UTC(),
+			ContentType:    ent.MimeType,
+			ExpectedSHA256: shaHex,
+			Overwrite:      false,
+		})
+		if putErr != nil {
+			return putErr
+		}
+		putEnt = uploaded
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("put archived version %q: %w", verPath, err)
+	}
+
+	if err := withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+		return verifyDestinationSHA256(ctx, p, verPath, putEnt, shaHex)
+	}); err != nil {
+		return fmt.Errorf("verify archived version %q: %w", verPath, err)
+	}
+
+	if moveOriginal {
+		return withRetry(ctx, maxRetries, e.retryBase, e.retryMax, func() error {
+			delErr := p.Delete(ctx, srcPath, false)
+			if errors.Is(delErr, domain.ErrNotFound) {
+				return nil
+			}
+			return delErr
+		})
+	}
+	return nil
+}
+
+func nextUniqueArchivePath(
+	ctx context.Context,
+	p provider.StorageProvider,
+	prefix, relPath string,
+	ts time.Time,
+) (string, error) {
+	baseStamp := ts.UTC().Format("20060102-150405.000")
+	for attempt := 1; attempt <= 1000; attempt++ {
+		stamp := baseStamp
+		if attempt > 1 {
+			stamp = fmt.Sprintf("%s-%d", baseStamp, attempt)
+		}
+		verRel := ".clouddock_versions/" + stamp + "/" + relPath
+		verPath, err := provider.JoinRel(prefix, verRel)
+		if err != nil {
+			return "", err
+		}
+		_, statErr := p.Stat(ctx, verPath)
+		if errors.Is(statErr, domain.ErrNotFound) || errors.Is(statErr, domain.ErrUnsupported) {
+			return verPath, nil
+		}
+		if statErr == nil {
+			continue
+		}
+		return "", fmt.Errorf("probe archive path %q: %w", verPath, statErr)
+	}
+	return "", fmt.Errorf("archive version path collision exhausted for %q", relPath)
 }
 
 func supportsTrustedSHA256(p provider.StorageProvider) bool {
@@ -1050,7 +1253,7 @@ func (t *execTracker) recordFailure(err error) {
 	if t.firstErr == nil {
 		t.firstErr = err
 	}
-	t.lastErr = err.Error()
+	t.lastErr = provider.ScrubErrorMessage(err.Error())
 	t.errMu.Unlock()
 }
 

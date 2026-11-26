@@ -90,8 +90,10 @@ type ExecuteOptions struct {
 	JobID               string
 	Concurrency         int
 	VerifySHA256        bool
+	PreserveVersions    bool
 	MaxRetries          int
 	OverrideSafetyValve bool
+	TempDir             string
 	ProgressFn          func(domain.TaskProgress)
 }
 

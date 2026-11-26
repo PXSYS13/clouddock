@@ -759,12 +759,13 @@ func TestNetGuardLogRotationAndRingBuffer(t *testing.T) {
 
 func TestProviderDefaultHosts(t *testing.T) {
 	tests := []struct {
-		name         string
-		kind         domain.ProviderKind
-		cfg          map[string]string
-		wantContains []string
-		wantEmpty    bool
-		wantLAN      bool
+		name            string
+		kind            domain.ProviderKind
+		cfg             map[string]string
+		wantContains    []string
+		wantNotContains []string
+		wantEmpty       bool
+		wantLAN         bool
 	}{
 		{
 			name:      "local has no network hosts",
@@ -863,7 +864,7 @@ func TestProviderDefaultHosts(t *testing.T) {
 			wantLAN: false,
 		},
 		{
-			name: "gdrive custom api_base_url upload_base_url token_url",
+			name: "gdrive custom api_base_url upload_base_url token_url LAN isolates from public wildcards",
 			kind: domain.ProviderGDrive,
 			cfg: map[string]string{
 				"api_base_url":    "http://127.0.0.1:19001/drive/v3",
@@ -871,10 +872,13 @@ func TestProviderDefaultHosts(t *testing.T) {
 				"token_url":       "https://auth.internal:8443/token",
 			},
 			wantContains: []string{
-				"*.googleusercontent.com:443",
 				"127.0.0.1:19001",
 				"127.0.0.1:19002",
 				"auth.internal:8443",
+			},
+			wantNotContains: []string{
+				"www.googleapis.com:443",
+				"*.googleusercontent.com:443",
 			},
 			wantLAN: true,
 		},
@@ -886,7 +890,7 @@ func TestProviderDefaultHosts(t *testing.T) {
 			wantLAN:      false,
 		},
 		{
-			name: "dropbox custom api_base_url content_base_url token_url",
+			name: "dropbox custom api_base_url content_base_url token_url LAN isolates from public hosts",
 			kind: domain.ProviderDropbox,
 			cfg: map[string]string{
 				"api_base_url":     "http://127.0.0.1:19101/2",
@@ -894,10 +898,13 @@ func TestProviderDefaultHosts(t *testing.T) {
 				"token_url":        "https://token.local:9443/oauth2/token",
 			},
 			wantContains: []string{
-				"api.dropboxapi.com:443",
 				"127.0.0.1:19101",
 				"127.0.0.1:19102",
 				"token.local:9443",
+			},
+			wantNotContains: []string{
+				"api.dropboxapi.com:443",
+				"content.dropboxapi.com:443",
 			},
 			wantLAN: true,
 		},
@@ -916,11 +923,287 @@ func TestProviderDefaultHosts(t *testing.T) {
 			wantLAN:      false,
 		},
 		{
-			name:         "yadisk custom test base_url",
-			kind:         domain.ProviderYaDisk,
-			cfg:          map[string]string{"base_url": "http://127.0.0.1:18080"},
-			wantContains: []string{"cloud-api.yandex.net:443", "downloader.disk.yandex.ru:443", "127.0.0.1:18080"},
+			name:            "yadisk custom test base_url LAN isolates from public wildcards",
+			kind:            domain.ProviderYaDisk,
+			cfg:             map[string]string{"base_url": "http://127.0.0.1:18080"},
+			wantContains:    []string{"127.0.0.1:18080"},
+			wantNotContains: []string{"cloud-api.yandex.net:443", "downloader.disk.yandex.ru:443", "*.disk.yandex.net:443"},
+			wantLAN:         true,
+		},
+		{
+			name:         "smb default port 445 LAN IP",
+			kind:         domain.ProviderSMB,
+			cfg:          map[string]string{"host": "192.168.1.40"},
+			wantContains: []string{"192.168.1.40:445"},
 			wantLAN:      true,
+		},
+		{
+			name:         "smb URL scheme defaults to port 445",
+			kind:         domain.ProviderSMB,
+			cfg:          map[string]string{"url": "smb://192.168.1.41/share"},
+			wantContains: []string{"192.168.1.41:445"},
+			wantLAN:      true,
+		},
+		{
+			name:         "smb custom port public host with explicit allow_lan",
+			kind:         domain.ProviderSMB,
+			cfg:          map[string]string{"host": "smb.example.com", "port": "1445", "allow_lan": "true"},
+			wantContains: []string{"smb.example.com:1445"},
+			wantLAN:      true,
+		},
+		{
+			name:         "smb LAN host explicit allow_lan false",
+			kind:         domain.ProviderSMB,
+			cfg:          map[string]string{"host": "nas.local", "allow_lan": "false"},
+			wantContains: []string{"nas.local:445"},
+			wantLAN:      false,
+		},
+		{
+			name: "onedrive default hosts",
+			kind: domain.ProviderOneDrive,
+			cfg:  nil,
+			wantContains: []string{
+				"graph.microsoft.com:443",
+				"login.microsoftonline.com:443",
+				"*.sharepoint.com:443",
+				"*.1drv.com:443",
+				"*.livefilestore.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "onedrive custom api_base_url and token_url LAN isolates from public wildcards",
+			kind: domain.ProviderOneDrive,
+			cfg: map[string]string{
+				"api_base_url": "http://127.0.0.1:19201/v1.0",
+				"token_url":    "https://login.internal:8443/token",
+			},
+			wantContains: []string{
+				"127.0.0.1:19201",
+				"login.internal:8443",
+			},
+			wantNotContains: []string{
+				"graph.microsoft.com:443",
+				"*.sharepoint.com:443",
+				"*.livefilestore.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "mega default hosts",
+			kind: domain.ProviderMega,
+			cfg:  nil,
+			wantContains: []string{
+				"g.api.mega.co.nz:443",
+				"*.mega.co.nz:443",
+				"*.mega.nz:443",
+				"*.userstorage.mega.co.nz:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "mega custom api_url LAN isolates from public wildcards",
+			kind: domain.ProviderMega,
+			cfg:  map[string]string{"api_url": "http://127.0.0.1:19301"},
+			wantContains: []string{
+				"127.0.0.1:19301",
+			},
+			wantNotContains: []string{
+				"g.api.mega.co.nz:443",
+				"*.userstorage.mega.co.nz:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "b2 default hosts",
+			kind: domain.ProviderB2,
+			cfg:  nil,
+			wantContains: []string{
+				"api.backblazeb2.com:443",
+				"*.backblazeb2.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "b2 custom api_url LAN isolates from public wildcards",
+			kind: domain.ProviderB2,
+			cfg:  map[string]string{"api_url": "http://127.0.0.1:19401"},
+			wantContains: []string{
+				"127.0.0.1:19401",
+			},
+			wantNotContains: []string{
+				"api.backblazeb2.com:443",
+				"*.backblazeb2.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "pcloud default hosts",
+			kind: domain.ProviderPCloud,
+			cfg:  nil,
+			wantContains: []string{
+				"api.pcloud.com:443",
+				"eapi.pcloud.com:443",
+				"*.pcloud.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "pcloud custom base_url LAN isolates from public wildcards",
+			kind: domain.ProviderPCloud,
+			cfg:  map[string]string{"base_url": "http://127.0.0.1:19501"},
+			wantContains: []string{
+				"127.0.0.1:19501",
+			},
+			wantNotContains: []string{
+				"api.pcloud.com:443",
+				"eapi.pcloud.com:443",
+				"*.pcloud.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "box default hosts",
+			kind: domain.ProviderBox,
+			cfg:  nil,
+			wantContains: []string{
+				"api.box.com:443",
+				"upload.box.com:443",
+				"dl.boxcloud.com:443",
+				"*.boxcloud.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "box custom api_base_url upload_base_url token_url LAN isolates from public wildcards",
+			kind: domain.ProviderBox,
+			cfg: map[string]string{
+				"api_base_url":    "http://127.0.0.1:19601/2.0",
+				"upload_base_url": "http://127.0.0.1:19602/api/2.0",
+				"token_url":       "https://auth.box.local:9443/oauth2/token",
+			},
+			wantContains: []string{
+				"127.0.0.1:19601",
+				"127.0.0.1:19602",
+				"auth.box.local:9443",
+			},
+			wantNotContains: []string{
+				"api.box.com:443",
+				"*.boxcloud.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name:         "azureblob account_name default host",
+			kind:         domain.ProviderAzureBlob,
+			cfg:          map[string]string{"account_name": "MyArchiveAcct"},
+			wantContains: []string{"myarchiveacct.blob.core.windows.net:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "azureblob custom endpoint_url LAN emulator",
+			kind:         domain.ProviderAzureBlob,
+			cfg:          map[string]string{"endpoint_url": "http://127.0.0.1:10000/devstoreaccount1"},
+			wantContains: []string{"127.0.0.1:10000"},
+			wantLAN:      true,
+		},
+		{
+			name:      "azureblob missing config returns empty",
+			kind:      domain.ProviderAzureBlob,
+			cfg:       map[string]string{},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name:      "azureblob invalid account_name rejected",
+			kind:      domain.ProviderAzureBlob,
+			cfg:       map[string]string{"account_name": "*.evil"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name: "gcs default hosts",
+			kind: domain.ProviderGCS,
+			cfg:  nil,
+			wantContains: []string{
+				"storage.googleapis.com:443",
+				"oauth2.googleapis.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "gcs custom api_base_url upload_base_url token_url LAN isolates from public hosts",
+			kind: domain.ProviderGCS,
+			cfg: map[string]string{
+				"api_base_url":    "http://127.0.0.1:19701/storage/v1",
+				"upload_base_url": "http://127.0.0.1:19702/upload/storage/v1",
+				"token_url":       "https://oauth.local:8443/token",
+			},
+			wantContains: []string{
+				"127.0.0.1:19701",
+				"127.0.0.1:19702",
+				"oauth.local:8443",
+			},
+			wantNotContains: []string{
+				"storage.googleapis.com:443",
+				"oauth2.googleapis.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "onedrive custom public proxy URL keeps defaults with allowLAN=false",
+			kind: domain.ProviderOneDrive,
+			cfg: map[string]string{
+				"api_base_url": "https://graph-proxy.example.com:8443/v1.0",
+			},
+			wantContains: []string{
+				"graph.microsoft.com:443",
+				"*.sharepoint.com:443",
+				"graph-proxy.example.com:8443",
+			},
+			wantLAN: false,
+		},
+		{
+			name:         "seafile public https base_url",
+			kind:         domain.ProviderSeafile,
+			cfg:          map[string]string{"base_url": "https://seafile.example.com"},
+			wantContains: []string{"seafile.example.com:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "seafile LAN custom port base_url",
+			kind:         domain.ProviderSeafile,
+			cfg:          map[string]string{"base_url": "http://192.168.1.77:8000"},
+			wantContains: []string{"192.168.1.77:8000"},
+			wantLAN:      true,
+		},
+		{
+			name:      "seafile missing base_url returns empty",
+			kind:      domain.ProviderSeafile,
+			cfg:       nil,
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name:         "koofr default app.koofr.net:443",
+			kind:         domain.ProviderKoofr,
+			cfg:          nil,
+			wantContains: []string{"app.koofr.net:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "koofr custom base_url LAN",
+			kind:         domain.ProviderKoofr,
+			cfg:          map[string]string{"base_url": "http://127.0.0.1:19801"},
+			wantContains: []string{"127.0.0.1:19801"},
+			wantLAN:      true,
+		},
+		{
+			name:      "crypt inherits underlying endpoint rules",
+			kind:      domain.ProviderCrypt,
+			cfg:       map[string]string{"base_endpoint_id": "ep-1"},
+			wantEmpty: true,
+			wantLAN:   false,
 		},
 		{
 			name:      "unknown provider kind returns empty",
@@ -952,8 +1235,65 @@ func TestProviderDefaultHosts(t *testing.T) {
 					t.Errorf("missing expected host %q in %v", want, hosts)
 				}
 			}
+			for _, forbidden := range tt.wantNotContains {
+				if hostSet[forbidden] {
+					t.Errorf("unexpected forbidden host %q in %v", forbidden, hosts)
+				}
+			}
 		})
 	}
+
+	t.Run("stray unused config keys never enable allowLAN or inject hosts on cloud providers", func(t *testing.T) {
+		cases := []struct {
+			kind domain.ProviderKind
+			cfg  map[string]string
+		}{
+			{domain.ProviderOneDrive, map[string]string{"url": "http://127.0.0.1:1234", "endpoint": "http://192.168.1.50:9000", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderB2, map[string]string{"url": "http://127.0.0.1:1234", "endpoint": "http://192.168.1.50:9000", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderGCS, map[string]string{"url": "http://127.0.0.1:1234", "endpoint": "http://192.168.1.50:9000", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderYaDisk, map[string]string{"url": "http://127.0.0.1:1234", "endpoint": "http://192.168.1.50:9000"}},
+			{domain.ProviderGDrive, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderDropbox, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderMega, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderPCloud, map[string]string{"url": "http://127.0.0.1:1234", "api_base_url": "http://127.0.0.1:1235", "token_url": "http://127.0.0.1:1236"}},
+			{domain.ProviderBox, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderOneDrive, map[string]string{"allow_lan": "true"}},
+		}
+		for _, tc := range cases {
+			hosts, allowLAN := ProviderDefaultHosts(tc.kind, tc.cfg)
+			if allowLAN {
+				t.Errorf("%s with cfg=%v: allowLAN=true, want false", tc.kind, tc.cfg)
+			}
+			for _, h := range hosts {
+				if strings.Contains(h, "127.0.0.1") || strings.Contains(h, "192.168.1.50") {
+					t.Errorf("%s with cfg=%v: stray host %q leaked into %v", tc.kind, tc.cfg, h, hosts)
+				}
+			}
+		}
+	})
+
+	t.Run("SyncEndpointRules never grants allowLAN to public wildcard patterns", func(t *testing.T) {
+		ng, err := NewNetGuard("", nil)
+		if err != nil {
+			t.Fatalf("NewNetGuard: %v", err)
+		}
+		defer ng.Close()
+
+		ng.SyncEndpointRules("ep-mix", []string{"*.sharepoint.com:443", "*.backblazeb2.com:443", "127.0.0.1:19201", "*.home.local:443"}, true)
+
+		if ok, _, lan := ng.CheckHost("ep-mix", "tenant.sharepoint.com", 443); !ok || lan {
+			t.Errorf("tenant.sharepoint.com:443 => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+		}
+		if ok, _, lan := ng.CheckHost("ep-mix", "f002.backblazeb2.com", 443); !ok || lan {
+			t.Errorf("f002.backblazeb2.com:443 => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+		}
+		if ok, _, lan := ng.CheckHost("ep-mix", "127.0.0.1", 19201); !ok || !lan {
+			t.Errorf("127.0.0.1:19201 => ok=%v lan=%v, want ok=true lan=true", ok, lan)
+		}
+		if ok, _, lan := ng.CheckHost("ep-mix", "nas.home.local", 443); !ok || !lan {
+			t.Errorf("nas.home.local:443 => ok=%v lan=%v, want ok=true lan=true", ok, lan)
+		}
+	})
 
 	t.Run("S3 default path_style does not expose bucket subdomain", func(t *testing.T) {
 		hosts, _ := ProviderDefaultHosts(domain.ProviderS3, map[string]string{

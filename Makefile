@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt run clean cross
+.PHONY: build test vet lint vuln bench fuzz fmt run clean cross
 
 BINARY := clouddock
 LDFLAGS := -s -w
@@ -7,10 +7,24 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/clouddock
 
 test:
-	go test -count=1 -cover ./...
+	CGO_ENABLED=0 go test -count=1 -cover ./...
 
 vet:
-	go vet ./...
+	CGO_ENABLED=0 go vet ./...
+
+lint:
+	staticcheck ./...
+
+vuln:
+	govulncheck ./...
+
+bench:
+	CGO_ENABLED=0 go test -bench=. -benchmem ./internal/provider/... ./internal/filter/...
+
+fuzz:
+	CGO_ENABLED=0 go test -fuzz=FuzzValidateRelPath -fuzztime=5s ./internal/provider/...
+	CGO_ENABLED=0 go test -fuzz=FuzzParseSchedule -fuzztime=5s ./internal/scheduler/...
+	CGO_ENABLED=0 go test -fuzz=FuzzCryptRoundTrip -fuzztime=5s ./internal/provider/crypt/...
 
 fmt:
 	gofmt -w .
@@ -20,8 +34,10 @@ run:
 
 cross:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-windows-amd64.exe ./cmd/clouddock
+	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-windows-arm64.exe ./cmd/clouddock
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-linux-amd64 ./cmd/clouddock
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-linux-arm64 ./cmd/clouddock
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-darwin-amd64 ./cmd/clouddock
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(BINARY)-darwin-arm64 ./cmd/clouddock
 
 clean:

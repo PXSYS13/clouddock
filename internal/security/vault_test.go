@@ -405,7 +405,7 @@ func TestSecretStringNeverLeaks(t *testing.T) {
 	checks := map[string]string{
 		"String()":   s.String(),
 		"GoString()": s.GoString(),
-		"%s":         fmt.Sprintf("%s", s),
+		"%s":         fmt.Sprintf("val=%s", s),
 		"%v":         fmt.Sprintf("%v", s),
 		"%+v":        fmt.Sprintf("%+v", s),
 		"%#v":        fmt.Sprintf("%#v", s),

@@ -44,7 +44,7 @@ const ROUTES = [
     path: '/storages',
     navLabel: 'Облака и NAS',
     title: 'Облака и NAS',
-    subtitle: 'Подключение локальных дисков, WebDAV, FTP/FTPS, SFTP, S3, Яндекс.Диска, Google Drive и Dropbox',
+    subtitle: 'Подключение 20 провайдеров и 26 пресетов: облака, S3, SMB/SFTP/FTPS/WebDAV/Seafile NAS и E2EE Crypt',
     icon: 'cloud',
     render: renderStorages,
   },

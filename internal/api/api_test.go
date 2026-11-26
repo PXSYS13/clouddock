@@ -297,6 +297,53 @@ func (f *fakeService) ListSecurityLogs(_ context.Context, decision string, limit
 	return []domain.NetAuditEntry{{Host: "webdav.yandex.ru", Port: 443, Decision: "ALLOW"}}, nil
 }
 
+func (f *fakeService) ListPresets(context.Context) []provider.Preset {
+	return provider.BuiltinPresets()
+}
+
+func (f *fakeService) GetSettings(context.Context) (AppSettingsResponse, error) {
+	if f.err != nil {
+		return AppSettingsResponse{}, f.err
+	}
+	return AppSettingsResponse{BandwidthLimitKBps: 1024, PreserveVersionsDefault: true}, nil
+}
+
+func (f *fakeService) UpdateSettings(_ context.Context, req AppSettingsUpdateRequest) (AppSettingsResponse, error) {
+	if f.err != nil {
+		return AppSettingsResponse{}, f.err
+	}
+	resp := AppSettingsResponse{BandwidthLimitKBps: 1024, PreserveVersionsDefault: true}
+	if req.BandwidthLimitKBps != nil {
+		resp.BandwidthLimitKBps = *req.BandwidthLimitKBps
+	}
+	if req.PreserveVersionsDefault != nil {
+		resp.PreserveVersionsDefault = *req.PreserveVersionsDefault
+	}
+	return resp, nil
+}
+
+func (f *fakeService) StartOAuth(_ context.Context, kind domain.ProviderKind, req OAuthStartAPIRequest) (OAuthStartAPIResponse, error) {
+	if f.err != nil {
+		return OAuthStartAPIResponse{}, f.err
+	}
+	return OAuthStartAPIResponse{
+		AuthURL:     "https://auth.example.test/authorize?kind=" + string(kind),
+		State:       "signed-state-1",
+		RedirectURI: req.RedirectURI,
+		ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
+	}, nil
+}
+
+func (f *fakeService) CompleteOAuthCallback(_ context.Context, state, code string) (OAuthCallbackResult, error) {
+	if f.err != nil {
+		return OAuthCallbackResult{}, f.err
+	}
+	if state == "" || code == "" {
+		return OAuthCallbackResult{}, domain.ErrInvalidInput
+	}
+	return OAuthCallbackResult{EndpointID: "ep-oauth-1", Kind: domain.ProviderOneDrive, HasRefreshToken: true}, nil
+}
+
 func newTestAPIRequest(method, path string, body string) *http.Request {
 	var req *http.Request
 	if body != "" {
@@ -551,6 +598,9 @@ func TestAPI_ServiceErrorsPropagatedAcrossAllHandlers(t *testing.T) {
 		{http.MethodPost, "/api/v1/security/rules", `{"host_pattern":"a.com"}`},
 		{http.MethodDelete, "/api/v1/security/rules/1", ""},
 		{http.MethodGet, "/api/v1/security/logs", ""},
+		{http.MethodGet, "/api/v1/settings", ""},
+		{http.MethodPatch, "/api/v1/settings", `{"bandwidth_limit_kbps":512}`},
+		{http.MethodPost, "/api/v1/oauth/onedrive/start", `{"client_id":"cid"}`},
 	}
 
 	for _, r := range requests {
@@ -588,6 +638,8 @@ func TestAPI_DecodeErrorsOnMutatingEndpoints(t *testing.T) {
 		{http.MethodPost, "/api/v1/dedup/delete-plan"},
 		{http.MethodPost, "/api/v1/dedup/delete-execute"},
 		{http.MethodPost, "/api/v1/security/rules"},
+		{http.MethodPatch, "/api/v1/settings"},
+		{http.MethodPost, "/api/v1/oauth/onedrive/start"},
 	}
 
 	for _, rt := range routes {
@@ -601,5 +653,120 @@ func TestAPI_DecodeErrorsOnMutatingEndpoints(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s %s: malformed JSON status = %d, want 400", rt.method, rt.path, rec.Code)
 		}
+	}
+}
+
+func TestAPI_PresetsSettingsAndOAuthRoutes(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeService{}
+	h := NewHandler(svc, events.NewBus(16), nil, ServerConfig{
+		AllowedHosts: []string{"127.0.0.1:8090"},
+		BootToken:    "test-boot-token",
+	})
+
+	// GET /api/v1/presets
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/presets", nil)
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-CloudDock-Token", "test-boot-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/presets status = %d, want 200", rec.Code)
+	}
+	var presetsBody struct {
+		Presets []provider.Preset `json:"presets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &presetsBody); err != nil {
+		t.Fatalf("unmarshal presets: %v", err)
+	}
+	if len(presetsBody.Presets) < 20 {
+		t.Fatalf("expected >= 20 presets, got %d", len(presetsBody.Presets))
+	}
+
+	// GET & PATCH /api/v1/settings
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-CloudDock-Token", "test-boot-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/settings status = %d, want 200", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/settings", bytes.NewBufferString(`{"bandwidth_limit_kbps":2048,"preserve_versions_default":false}`))
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-CloudDock-Token", "test-boot-token")
+	req.Header.Set("X-CloudDock-UI", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/settings status = %d, want 200", rec.Code)
+	}
+	var settingsResp AppSettingsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &settingsResp); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	if settingsResp.BandwidthLimitKBps != 2048 || settingsResp.PreserveVersionsDefault {
+		t.Fatalf("unexpected settings response: %+v", settingsResp)
+	}
+
+	// Negative bandwidth rejected
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/settings", bytes.NewBufferString(`{"bandwidth_limit_kbps":-1}`))
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-CloudDock-Token", "test-boot-token")
+	req.Header.Set("X-CloudDock-UI", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative bandwidth status = %d, want 400", rec.Code)
+	}
+
+	// POST /api/v1/oauth/onedrive/start
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/oauth/onedrive/start", bytes.NewBufferString(`{"client_id":"cid-1","endpoint_id":"ep-1"}`))
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-CloudDock-Token", "test-boot-token")
+	req.Header.Set("X-CloudDock-UI", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/oauth/onedrive/start status = %d, want 200", rec.Code)
+	}
+
+	// GET /oauth/callback (unauthenticated loopback redirect, still protected by HostAllowlist)
+	req = httptest.NewRequest(http.MethodGet, "/oauth/callback?state=signed-state-1&code=auth-code-123", nil)
+	req.Host = "127.0.0.1:8090"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /oauth/callback status = %d, want 302", rec.Code)
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "/#/storages?") || !strings.Contains(loc, "oauth=ok") || !strings.Contains(loc, "endpoint_id=ep-oauth-1") {
+		t.Fatalf("unexpected OAuth callback redirect location: %q", loc)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on /oauth/callback, got %q", rec.Header().Get("Cache-Control"))
+	}
+
+	// Evil Host header on /oauth/callback MUST still be rejected by HostAllowlistMiddleware
+	req = httptest.NewRequest(http.MethodGet, "/oauth/callback?state=s&code=c", nil)
+	req.Host = "evil.example.com"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("evil host /oauth/callback status = %d, want 403", rec.Code)
+	}
+
+	// Provider error query parameter redirects safely without open redirect
+	req = httptest.NewRequest(http.MethodGet, "/oauth/callback?error=access_denied&error_description=https://evil.test", nil)
+	req.Host = "127.0.0.1:8090"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/#/storages?oauth=error&reason=denied" {
+		t.Fatalf("unexpected error redirect: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 }

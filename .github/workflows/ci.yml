@@ -7,6 +7,30 @@ on:
     branches: [main]
 
 jobs:
+  lint-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          staticcheck ./...
+
+      - name: Govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
   test:
     strategy:
       matrix:
@@ -19,10 +43,9 @@ jobs:
         with:
           go-version: '1.27'
 
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
+      - name: Test with coverage
+        env:
+          CGO_ENABLED: '0'
         run: go test -count=1 -coverprofile=coverage.out ./...
 
       - name: Build static binary

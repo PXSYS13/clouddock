@@ -321,10 +321,21 @@ export function providerLabel(kind) {
     ftp: 'FTP (открытый)',
     ftps: 'FTPS (FTP over TLS)',
     sftp: 'SFTP (SSH)',
+    smb: 'SMB / CIFS (Windows / Synology / Keenetic)',
     s3: 'S3-совместимое хранилище',
     yadisk: 'Яндекс.Диск REST API',
     gdrive: 'Google Drive',
     dropbox: 'Dropbox',
+    onedrive: 'Microsoft OneDrive',
+    mega: 'MEGA.nz (E2EE)',
+    b2: 'Backblaze B2 (Native API)',
+    pcloud: 'pCloud (EU / US)',
+    box: 'Box',
+    azureblob: 'Microsoft Azure Blob Storage',
+    gcs: 'Google Cloud Storage (GCS)',
+    seafile: 'Seafile (Self-Hosted NAS)',
+    koofr: 'Koofr',
+    crypt: 'E2EE Шифрованный контейнер (Crypt)',
   };
   return map[kind] || kind || 'Неизвестно';
 }

@@ -60,6 +60,44 @@ type Service interface {
 	CreateSecurityRule(ctx context.Context, rule domain.NetGuardRule) (domain.NetGuardRule, error)
 	DeleteSecurityRule(ctx context.Context, id string) error
 	ListSecurityLogs(ctx context.Context, decision string, limit int) ([]domain.NetAuditEntry, error)
+
+	ListPresets(ctx context.Context) []provider.Preset
+	GetSettings(ctx context.Context) (AppSettingsResponse, error)
+	UpdateSettings(ctx context.Context, req AppSettingsUpdateRequest) (AppSettingsResponse, error)
+	StartOAuth(ctx context.Context, kind domain.ProviderKind, req OAuthStartAPIRequest) (OAuthStartAPIResponse, error)
+	CompleteOAuthCallback(ctx context.Context, state, code string) (OAuthCallbackResult, error)
+}
+
+type AppSettingsResponse struct {
+	BandwidthLimitKBps      int  `json:"bandwidth_limit_kbps"`
+	PreserveVersionsDefault bool `json:"preserve_versions_default"`
+}
+
+type AppSettingsUpdateRequest struct {
+	BandwidthLimitKBps      *int  `json:"bandwidth_limit_kbps,omitempty"`
+	PreserveVersionsDefault *bool `json:"preserve_versions_default,omitempty"`
+}
+
+type OAuthStartAPIRequest struct {
+	EndpointID   string   `json:"endpoint_id,omitempty"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret,omitempty"`
+	RedirectURI  string   `json:"redirect_uri,omitempty"`
+	Scopes       []string `json:"scopes,omitempty"`
+	Region       string   `json:"region,omitempty"`
+}
+
+type OAuthStartAPIResponse struct {
+	AuthURL     string    `json:"auth_url"`
+	State       string    `json:"state"`
+	RedirectURI string    `json:"redirect_uri"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+type OAuthCallbackResult struct {
+	EndpointID      string              `json:"endpoint_id,omitempty"`
+	Kind            domain.ProviderKind `json:"kind"`
+	HasRefreshToken bool                `json:"has_refresh_token"`
 }
 
 type HealthResponse struct {
@@ -70,17 +108,20 @@ type HealthResponse struct {
 }
 
 type DashboardStatus struct {
-	Version         string `json:"version"`
-	EndpointsCount  int    `json:"endpoints_count"`
-	PinnedCount     int    `json:"pinned_count"`
-	JobsCount       int    `json:"jobs_count"`
-	ActiveTasks     int    `json:"active_tasks"`
-	IndexedFiles    int64  `json:"indexed_files"`
-	IndexedBytes    int64  `json:"indexed_bytes"`
-	VaultUnlocked   bool   `json:"vault_unlocked"`
-	NetAllowedCount int64  `json:"net_allowed_count"`
-	NetBlockedCount int64  `json:"net_blocked_count"`
-	LANMode         bool   `json:"lan_mode"`
+	Version            string `json:"version"`
+	ProvidersCount     int    `json:"providers_count,omitempty"`
+	PresetsCount       int    `json:"presets_count,omitempty"`
+	BandwidthLimitKBps int    `json:"bandwidth_limit_kbps,omitempty"`
+	EndpointsCount     int    `json:"endpoints_count"`
+	PinnedCount        int    `json:"pinned_count"`
+	JobsCount          int    `json:"jobs_count"`
+	ActiveTasks        int    `json:"active_tasks"`
+	IndexedFiles       int64  `json:"indexed_files"`
+	IndexedBytes       int64  `json:"indexed_bytes"`
+	VaultUnlocked      bool   `json:"vault_unlocked"`
+	NetAllowedCount    int64  `json:"net_allowed_count"`
+	NetBlockedCount    int64  `json:"net_blocked_count"`
+	LANMode            bool   `json:"lan_mode"`
 }
 
 type EndpointUpsertRequest struct {

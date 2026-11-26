@@ -2,24 +2,26 @@
 
 # CloudDock — Центр Бэкапов и мульти-облачной синхронизации
 
-**Бесплатная программа с открытым кодом в одном бинарнике на Go:<br>синхронизация любых папок с разных дисков, 9 типов облаков и личный NAS, 3-2-1 репликация и безопасная очистка дубликатов — без лимита на 100 файлов и без телеметрии.**
+**Бесплатная программа с открытым кодом в одном бинарнике на Go:<br>синхронизация любых папок с разных дисков, 20 типов хранилищ (26 готовых пресетов облаков и NAS), клиентское E2EE-шифрование (`crypt`), OAuth2 PKCE, 3-2-1 репликация и безопасная очистка дубликатов — без лимита на 100 файлов и без телеметрии.**
 
-Один статический бинарник без Python, Node.js и внешних зависимостей.<br>
-Работает локально на вашем ПК или в Docker на домашнем NAS — пульт управления открывается прямо в браузере.
+Один статический бинарник (`CGO_ENABLED=0`) без Python, Node.js и внешних зависимостей.<br>
+Работает локально на вашем ПК или в Docker на домашнем NAS — пульт управления открывается прямо в браузере, а для автоматизации доступны CLI-подкоманды.
 
 [![Безопасность](https://img.shields.io/badge/Безопасность-как_проверить_самому-5b5bd6?style=for-the-badge)](SECURITY.md)
 [![Архитектура](https://img.shields.io/badge/Архитектура-DESIGN.md-2563eb?style=for-the-badge)](docs/architecture/DESIGN.md)
 [![Модель угроз](https://img.shields.io/badge/Модель_угроз-THREAT__MODEL.md-0f766e?style=for-the-badge)](docs/security/THREAT_MODEL.md)
+[![Исследование экосистемы](https://img.shields.io/badge/Экосистема-ECOSYSTEM__RESEARCH.md-7c3aed?style=for-the-badge)](docs/research/ECOSYSTEM_RESEARCH.md)
 
 ![Windows · macOS · Linux · Docker NAS](https://img.shields.io/badge/Windows_·_macOS_·_Linux_·_Docker_NAS-555)
 ![Go 1.27 · Zero CGO](https://img.shields.io/badge/Go_1.27-CGO__ENABLED%3D0-00ADD8)
+![20 провайдеров · 26 пресетов](https://img.shields.io/badge/20_провайдеров-26_пресетов-10b981)
 ![Лицензия MIT](https://img.shields.io/badge/лицензия-MIT-green)
 
 </div>
 
 ## Зачем нужен CloudDock
 
-CloudDock закрывает сразу три частые задачи пользователей облаков и домашних серверов в одном понятном интерфейсе:
+CloudDock закрывает сразу четыре частые задачи пользователей облаков и домашних серверов в одном понятном интерфейсе:
 
 ### 1. Выбор папок галочками с любых дисков (как SugarSync)
 
@@ -27,29 +29,39 @@ CloudDock закрывает сразу три частые задачи пол�
 
 - Выбирайте галочками произвольные папки с любых дисков и разделов (`C:\`, `D:\`, `E:\` на Windows; `/`, `/Volumes`, `/mnt`, `~` на macOS и Linux).
 - Каждую закреплённую папку можно привязать сразу к **нескольким облакам или NAS** с разными режимами (`two_way`, `mirror_up`, `mirror_down`, `backup_append`).
-- Отслеживание изменений в реальном времени через `fsnotify`, запуск по расписанию (cron) и гибкие правила исключений (`ignore_rules`: `.DS_Store`, `Thumbs.db`, `node_modules/**`, временные файлы).
+- Отслеживание изменений в реальном времени через `fsnotify`, запуск по расписанию (cron), гибкие правила исключений (`ignore_rules`: `.DS_Store`, `Thumbs.db`, `node_modules/**`, временные файлы) и опциональное **версионирование (`.clouddock_versions/<UTC_TS>/`)** перед перезаписью или удалением.
 
-### 2. Мульти-облако без лимитов (аналог GoodSync)
+### 2. Мульти-облако без лимитов (аналог GoodSync) — 20 бэкендов и 26 пресетов
 
 Никаких искусственных ограничений на 100 файлов или платных подписок — индекс SQLite (WAL) рассчитан на сотни тысяч и миллионы файлов.
 
-- **9 типов хранилищ из коробки:**
-
-  | Тип | Назначение и совместимые сервисы |
-  |---|---|
-  | **Локальные диски (`local`)** | Внутренние и внешние USB-диски, смонтированные разделы |
-  | **Яндекс.Диск (`yadisk`)** | Официальный Яндекс.Диск REST API v1 |
-  | **Google Drive (`gdrive`)** | Google Drive REST API v3 (OAuth2) |
-  | **Dropbox (`dropbox`)** | Dropbox HTTP API v2 (нативный `content_hash`) |
-  | **WebDAV (`webdav`)** | Яндекс.Диск, Облако Mail.ru, Nextcloud, ownCloud, Synology/QNAP NAS |
-  | **S3 (`s3`)** | AWS S3, Yandex Object Storage, MinIO, Backblaze B2, Cloudflare R2 |
-  | **FTPS (`ftps`)** | Explicit и Implicit FTPS (TLS 1.2+ по умолчанию, пиннинг SHA-256 сертификата) |
-  | **FTP (`ftp`)** | Обычный FTP — только по явному опт-ину с предупреждением |
-  | **SFTP (`sftp`)** | SSH/SFTP к личному NAS или VPS с двухшаговой проверкой SHA-256 ключа хоста (TOFU) |
+| Категория | Провайдер (`kind`) | Готовые пресеты и возможности |
+|---|---|---|
+| **Личные облака** | `yadisk` | Яндекс.Диск REST API v1 (нативный SHA-256, квоты, OAuth2 PKCE) |
+| | `gdrive` | Google Drive REST API v3 (OAuth2 PKCE + автообновление токена) |
+| | `onedrive` | Microsoft OneDrive Graph API v1.0 (Resumable Upload Sessions, нативный **QuickXorHash**, OAuth2 PKCE) |
+| | `dropbox` | Dropbox API v2 (сессии загрузки, кириллица, нативный `content_hash`, OAuth2 PKCE) |
+| | `mega` | MEGA.nz (20 ГБ бесплатно, сквозное шифрование MEGA, поддержка 2FA) |
+| | `pcloud` | pCloud REST API EU и US (нативный SHA-256, квоты, OAuth2 PKCE) |
+| | `box` | Box REST API v2.0 (нативный SHA-1, квоты, OAuth2 PKCE) |
+| | `koofr` | Koofr REST API v2 (автопоиск основного mount, Basic/Bearer) |
+| **Личный NAS / Self-Hosted** | `smb` | **SMB2 / SMB3** (Synology, QNAP, TrueNAS, Windows-шары, роутеры Keenetic — чистый Go через `NetGuard`) |
+| | `sftp` | SSH/SFTP к личному NAS или VPS с обязательной двухшаговой проверкой SHA-256 отпечатка (TOFU) |
+| | `ftps` | Explicit и Implicit FTPS (TLS 1.2+ по умолчанию, защита от PASV bounce, пиннинг сертификата) |
+| | `ftp` | Обычный FTP — только по явному опт-ину с предупреждением |
+| | `webdav` | Яндекс.Диск WebDAV, Облако Mail.ru WebDAV, Nextcloud / OwnCloud, Synology/QNAP WebDAV |
+| | `seafile` | Нативный Seafile Web API v2.1 для домашних серверов и командных библиотек |
+| | `local` | Локальные и внешние USB-диски, смонтированные разделы (`os.OpenRoot`) |
+| **S3 и корпоративные облака** | `s3` | AWS S3, Yandex Object Storage, VK Cloud S3, Selectel S3, Timeweb S3, Cloudflare R2, MinIO / Ceph (чистый AWS SigV4 + Multipart) |
+| | `b2` | Нативный Backblaze B2 API v2 (SHA-1, Large File Multipart, автопереавторизация) |
+| | `azureblob` | Microsoft Azure Blob Storage (SharedKey HMAC-SHA256 и SAS, Put Block List) |
+| | `gcs` | Google Cloud Storage JSON API v1 (OAuth2 и чистый Go RSA-256 Service Account JWT) |
+| **Zero-Knowledge E2EE** | `crypt` | Клиентское сквозное шифрование (как `rclone crypt`) поверх **ЛЮБОГО** из 19 бэкендов: Argon2id + HKDF-SHA256 + 64 KiB чанки AES-256-GCM + шифрование имён файлов |
 
 - **Честная 3-way синхронизация:** хранит базовое состояние обеих сторон отдельно, корректно распознаёт переименования и не плодит ложные конфликты, когда облако перезаписывает `mtime`.
 - **Сравнение нескольких хранилищ (`Diff`):** наглядное сопоставление 2..N облаков и дисков с точечным копированием нужных файлов.
 - **Поиск дубликатов с защитой последней копии:** находит точные дубли (по хешу) и вероятные (по имени и размеру), считает освобождаемое место и **физически не позволяет удалить все копии файла** — серверный инвариант `minKeep >= 1` плюс двухшаговое удаление (Dry-Run с одноразовой HMAC-подписью и живой проверкой `Stat` выживающей копии прямо перед удалением).
+- **Ограничение скорости (`--bwlimit` и настройка в WebUI):** глобальный token-bucket лимитер в КБ/с, переключаемый на лету без перезапуска.
 
 ### 3. Центр Бэкапов + личный NAS
 
@@ -58,7 +70,15 @@ CloudDock закрывает сразу три частые задачи пол�
 1. **Скачать облака на ПК** — забрать архивную копию из одного или нескольких облаков на локальный или внешний диск.
 2. **Размножить по облакам (3-2-1)** — потоковая репликация «прочитать один раз → раздать сразу в N хранилищ» с изоляцией медленных/недоступных целей и проверкой целостности **SHA-256**.
 3. **Сравнить и очистить** — найти расхождения между дисками и облаками и безопасно удалить лишние дубликаты.
-4. **Подключить личный NAS** — быстрый мастер для Synology, QNAP, TrueNAS, роутеров и Linux-серверов по **SFTP, FTPS, WebDAV или FTP**.
+4. **Подключить личный NAS** — быстрый мастер для Synology, QNAP, TrueNAS, роутеров Keenetic и Linux-серверов по **SMB, SFTP, FTPS, WebDAV или Seafile**.
+
+### 4. Шифрование Zero-Knowledge (`crypt`)
+
+Оберните любое облако (Яндекс.Диск, Mail.ru, Google Drive, S3, NAS) в `crypt`-контейнер прямо из WebUI:
+
+- Ключ выводится из вашей парольной фразы через **Argon2id** (RFC 9106: `time=3, memory=64 MiB, threads=4`) и разделяется через **HKDF-SHA256** (`data` + `name` + уникальный ключ на файл).
+- Содержимое режется на 64 KiB чанки **AES-256-GCM** (производительность ~900 МБ/с) с поддержкой произвольного `Range`-чтения и защитой от подмены, перестановки и обрезания чанков.
+- В режиме `filename_encryption = standard` имена файлов и папок детерминированно шифруются (SIV-подобный `HMAC-SHA256 + AES-256-GCM` в `base32hex`), поэтому облачный провайдер не видит ни содержимого, ни названий файлов.
 
 ---
 
@@ -82,6 +102,18 @@ CloudDock закрывает сразу три частые задачи пол�
 
 По умолчанию CloudDock запускается на `http://127.0.0.1:8090` и сам открывает страницу управления в браузере.
 
+### CLI-подкоманды для автоматизации и диагностики
+
+```bash
+clouddock serve [--addr 127.0.0.1:8090] [--bwlimit 5120] [--workers 4]  # Веб-пульт и движок (по умолчанию)
+clouddock providers                                                     # Список 20 бэкендов и 26 пресетов
+clouddock doctor [--data-dir ./data]                                    # Проверка Vault, SQLite WAL, NetGuard и дисков
+clouddock ls [--data-dir ./data] <endpoint_id> [prefix]                 # Просмотр файлов в облаке, NAS или crypt
+clouddock sync [--data-dir ./data] [--dry-run] [--bwlimit 2048] <job_id># Dry-run или запуск задания из терминала
+clouddock dedup [--data-dir ./data] [--mode exact|probable|both]        # Поиск кросс-облачных дубликатов
+clouddock version                                                       # Показать версию
+```
+
 ### Docker (для домашнего NAS / сервера)
 
 ```bash
@@ -99,7 +131,7 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 ```
 
 <details>
-<summary><b>Все флаги командной строки</b></summary>
+<summary><b>Все флаги команды serve</b></summary>
 
 | Флаг | По умолчанию | Описание |
 |---|---|---|
@@ -112,6 +144,7 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 | `--tls-cert` | `""` | Путь к PEM-сертификату для HTTPS |
 | `--tls-key` | `""` | Путь к приватному PEM-ключу для HTTPS |
 | `--workers` | `4` | Максимум одновременных потоков передачи/синхронизации |
+| `--bwlimit` | `0` | Глобальный лимит скорости передачи в КиБ/с (`0` = без лимита) |
 | `--version` | `false` | Показать версию (`CloudDock v...`) и выйти |
 
 </details>
@@ -122,36 +155,47 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 
 Подробный разбор без веры на слово — в [**SECURITY.md**](SECURITY.md) и [**docs/security/THREAT_MODEL.md**](docs/security/THREAT_MODEL.md).
 
-- **Ноль телеметрии и Сетевой замок (`NetGuard`):** при старте действует политика *default-deny* — пока вы не добавили облако или NAS, программа физически не может открыть ни одного исходящего соединения. Все хосты и IP проверяются внутри `internal/security/netguard.go` (единичный DNS-резолвинг с IP-пиннингом, блокировка `169.254.0.0/16` и self-SSRF, контроль редиректов).
+- **Ноль телеметрии и Сетевой замок (`NetGuard`):** при старте действует политика *default-deny* — пока вы не добавили облако или NAS, программа физически не может открыть ни одного исходящего соединения. Все хосты и IP (включая SMB TCP/445, MEGA API, OAuth2 token exchange) проверяются внутри `internal/security/netguard.go` (единичный DNS-резолвинг с IP-пиннингом, блокировка `169.254.0.0/16` и self-SSRF, контроль редиректов).
 - **Прозрачный сетевой журнал (`logs/network.log`):** каждое разрешённое (`ALLOW`) и заблокированное (`BLOCK`) соединение записывается в JSONL без токенов и query-параметров и отображается вживую на экране **«Безопасность и сеть»**.
-- **Хранилище секретов (`Vault`):** пароли, S3-ключи, SSH-ключи и OAuth-токены шифруются **AES-256-GCM** с раздельными ключами **HKDF-SHA256** и AAD-привязкой к конкретному хранилищу. Файл ключа `data/vault.key` защищён правами `0600` (Linux/macOS) или закрытым NTFS DACL только для текущего пользователя (Windows).
+- **Хранилище секретов (`Vault`):** пароли, S3/B2/Azure-ключи, SSH-ключи, E2EE-парольные фразы и OAuth-токены шифруются **AES-256-GCM** с раздельными ключами **HKDF-SHA256** и AAD-привязкой к конкретному хранилищу. Файл ключа `data/vault.key` защищён правами `0600` (Linux/macOS) или закрытым NTFS DACL только для текущего пользователя (Windows).
+- **OAuth2 Authorization Code + PKCE S256:** встроенный локальный callback `/oauth/callback` использует 32-байтный CSPRNG `code_verifier`, одноразовый HMAC-подписанный `state` с TTL 5 минут и фиксированный редирект внутри WebUI без риска Open Redirect.
 - **AST-страж в тестах (`internal/security/arch_guard_test.go`):** автоматический статический анализатор на базе `go/parser` и `go/ast` проверяет весь код `internal/` и `cmd/` и роняет тесты при любой попытке использовать `ssh.InsecureIgnoreHostKey`, `http.DefaultClient`, `http.Get/Post/Head`, прямой `net.Dial`/`tls.Dial` вне `netguard.go` или `ftp.DialWithTrustPasvIP(true)`.
-- **Защита локального WebUI:** строгий `Host`-allowlist от DNS-rebinding, встроенный Go 1.27 `http.CrossOriginProtection`, одноразовый токен запуска `X-CloudDock-Token`, строгий CSP без inline-скриптов и внешних CDN.
+- **Защита локального WebUI:** строгий `Host`-allowlist от DNS-rebinding, встроенный Go 1.27 `http.CrossOriginProtection`, одноразовый токен запуска `X-CloudDock-Token` (строго изолированный в `--lan` режиме), строгий CSP без inline-скриптов и внешних CDN.
 
 ---
 
 ## Архитектура и документация
 
 - [**Архитектурная спецификация (`docs/architecture/DESIGN.md`)**](docs/architecture/DESIGN.md) — структура пакетов, схема SQLite WAL, 3-way планировщик, 3-2-1 Fan-Out и карта 7 экранов WebUI.
-- [**План реализации (`docs/plans/BLUEPRINT.md`)**](docs/plans/BLUEPRINT.md) — разбиение системы на слои и волны разработки.
+- [**Исследование GitHub-экосистемы (`docs/research/ECOSYSTEM_RESEARCH.md`)**](docs/research/ECOSYSTEM_RESEARCH.md) — разбор практик и инструментов `rclone`, `restic`, `kopia`, `syncthing`, `alist`.
+- [**План v0.2.0 (`docs/plans/V02_MULTICLOUD_PLAN.md`)**](docs/plans/V02_MULTICLOUD_PLAN.md) — дизайн 20 бэкендов, E2EE `crypt`, OAuth2 PKCE, версионирования и лимитера скорости.
 - [**Модель угроз (`docs/security/THREAT_MODEL.md`)**](docs/security/THREAT_MODEL.md) — матрица угроз и защитных механизмов.
 - [**Политика безопасности (`SECURITY.md`)**](SECURITY.md) — детали криптографии, `NetGuard`, SFTP TOFU и самопроверки.
 
 ---
 
-## Разработка и проверка
+## Разработка, аудит и релизы
+
+Инструментарий синхронизирован с практиками `rclone`, `restic` и `kopia` (`.golangci.yml`, `.goreleaser.yaml`, GitHub Actions CI, fuzzing и бенчмарки):
 
 ```bash
-# Полный прогон тестов с покрытием (включая AST-страж безопасности)
-go test -count=1 -cover ./...
+# Полный прогон тестов с покрытием (включая AST-страж и аудит CSP WebUI)
+CGO_ENABLED=0 go test -count=1 -cover ./...
 
-# Проверка только AST-стража безопасности
-go test -count=1 -v -run TestArchitectureSecurityGuard ./internal/security/...
-
-# Статический анализ
+# Статический анализ и проверка уязвимостей
 go vet ./...
+staticcheck ./...
+govulncheck ./...
 
-# Кросс-компиляция статических бинарников (Windows / Linux amd64+arm64 / macOS arm64)
+# Фаззинг парсеров путей, cron и E2EE-шифрования
+go test -fuzz=FuzzValidateRelPath -fuzztime=5s ./internal/provider
+go test -fuzz=FuzzParseSchedule -fuzztime=5s ./internal/scheduler
+go test -fuzz=FuzzCryptRoundTrip -fuzztime=5s ./internal/provider/crypt
+
+# Бенчмарки шифрования, валидации путей и фильтров
+go test -bench=. -benchmem ./internal/provider/crypt ./internal/provider ./internal/filter
+
+# Кросс-компиляция статических бинарников (6 платформ: windows/linux/darwin x amd64/arm64)
 make cross
 ```
 

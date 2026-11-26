@@ -1,6 +1,6 @@
 # Binaries and build artifacts
-clouddock
-clouddock.exe
+/clouddock
+/clouddock.exe
 bin/
 dist/
 *.exe
