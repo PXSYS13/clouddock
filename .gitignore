@@ -1,0 +1,29 @@
+# Binaries and build artifacts
+clouddock
+clouddock.exe
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Runtime data, secrets, databases, logs
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.key
+.env
+
+# Test & coverage
+*.test
+*.out
+coverage.html
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="clouddock-token" content="__CLOUDDOCK_TOKEN__">
+  <title>CloudDock — Центр Бэкапов</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Основная навигация">
+      <div class="sidebar-brand">
+        <img src="/favicon.svg" alt="CloudDock" class="brand-logo" width="36" height="36">
+        <div class="brand-text">
+          <span class="brand-title">CloudDock</span>
+          <span class="brand-subtitle">Центр Бэкапов</span>
+        </div>
+        <button type="button" id="sidebar-close-btn" class="icon-btn mobile-only" aria-label="Закрыть меню"></button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav"></nav>
+
+      <div class="sidebar-footer">
+        <div class="trust-pill" id="trust-pill">
+          <span class="dot dot-emerald"></span>
+          <span>AES-256-GCM · Телеметрия: 0</span>
+        </div>
+        <div class="sse-status" id="sse-status">
+          <span class="dot dot-amber" id="sse-dot"></span>
+          <span id="sse-label">Подключение SSE…</span>
+        </div>
+        <button type="button" id="theme-toggle-btn" class="btn btn-ghost btn-block theme-toggle-btn"></button>
+      </div>
+    </aside>
+
+    <div class="sidebar-backdrop is-hidden" id="sidebar-backdrop"></div>
+
+    <div class="workspace">
+      <div class="live-banner is-hidden" id="live-banner" role="status" aria-live="polite"></div>
+
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="sidebar-open-btn" class="icon-btn mobile-only" aria-label="Открыть меню"></button>
+          <div class="topbar-titles">
+            <h1 class="page-title" id="page-title">Центр Бэкапов</h1>
+            <p class="page-subtitle" id="page-subtitle"></p>
+          </div>
+        </div>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <main class="main-content" id="view-root" tabindex="-1">
+        <div class="loading-state">
+          <span class="spinner"></span>
+          <span>Загрузка CloudDock…</span>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop is-hidden" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-dialog" id="modal-dialog">
+      <div class="modal-header">
+        <h2 class="modal-title" id="modal-title"></h2>
+        <button type="button" class="icon-btn" id="modal-close-btn" aria-label="Закрыть окно"></button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

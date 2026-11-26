@@ -1,0 +1,14 @@
+services:
+  clouddock:
+    build: .
+    container_name: clouddock
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./data:/data
+      - ./logs:/logs
+      # Mount local NAS / backup directories as needed:
+      # - /mnt/nas/backups:/mnt/backups
+    environment:
+      - TZ=UTC
