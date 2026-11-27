@@ -16,7 +16,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w
+      - -s -w -X github.com/PXSYS13/clouddock/internal/config.Version={{.Version}}
     goos:
       - windows
       - linux
@@ -35,14 +35,32 @@ archives:
           - zip
     files:
       - README.md
+      - INSTRUCTION.md
       - SECURITY.md
+      - CHANGELOG.md
       - LICENSE
+      - docs/MANUAL_TEST.md
       - start.bat
       - start.sh
       - start.command
 
 checksum:
   name_template: "SHA256SUMS.txt"
+
+release:
+  prerelease: auto
+  header: |
+    ## CloudDock {{ .Tag }} — Открытое тестирование
+
+    Готовые статические бинарники без установки Go, Python или Node.js.
+    - **Windows:** скачайте `clouddock_*_windows_amd64.zip` (или `arm64`), распакуйте и запустите `clouddock.exe` (или `start.bat`).
+    - **macOS:** скачайте `darwin_arm64` (Apple Silicon) или `darwin_amd64` (Intel), распакуйте и запустите `./clouddock` (или `start.command`).
+    - **Linux / NAS:** скачайте `linux_amd64` / `linux_arm64` либо используйте Docker-образ `ghcr.io/pxsys13/clouddock:{{ .Tag }}`.
+    - Проверьте целостность скачанного архива по файлу `SHA256SUMS.txt`.
+
+    Пошаговая инструкция: [INSTRUCTION.md](https://github.com/PXSYS13/clouddock/blob/main/INSTRUCTION.md) · Чек-лист проверки: [docs/MANUAL_TEST.md](https://github.com/PXSYS13/clouddock/blob/main/docs/MANUAL_TEST.md) · Оставить отчёт: [Отчёт тестировщика](https://github.com/PXSYS13/clouddock/issues/new?template=test-report.yml).
+
+    **CloudDock полностью бесплатен и поддерживается добровольными донатами:** [DonationAlerts (`dalink.to/davronsvv`)](https://dalink.to/davronsvv) · Telegram [@davronsv](https://t.me/davronsv).
 
 changelog:
   sort: asc

@@ -27,9 +27,9 @@
 
 CloudDock поставляется как **один статический исполняемый файл** без установки Python, Node.js, баз данных или фоновых служб.
 
-### Вариант А — готовый релиз (когда доступен в GitHub Releases)
-1. Скачайте архив для вашей системы со страницы [Releases](https://github.com/PXSYS13/clouddock/releases) и распакуйте его в любую удобную папку.
-2. Запустите `clouddock.exe` (Windows) или `./clouddock` (macOS / Linux).
+### Вариант А — готовый релиз (рекомендуется, Go не нужен)
+1. Скачайте архив для вашей системы со страницы [Releases](https://github.com/PXSYS13/clouddock/releases) (`windows_amd64.zip`, `darwin_arm64.tar.gz`, `linux_amd64.tar.gz` и др.) и при желании сверьте контрольную сумму по `SHA256SUMS.txt`.
+2. Распакуйте архив в удобную папку и запустите `clouddock.exe` (Windows) или `./clouddock` (macOS / Linux). Внутри архива также есть скрипты запуска (`start.bat`, `start.command`, `start.sh`) и эта инструкция.
 
 ### Вариант Б — сборка и запуск из исходного кода (для открытого тестирования)
 Потребуется установленный **Go 1.27+**: [go.dev/dl](https://go.dev/dl/).

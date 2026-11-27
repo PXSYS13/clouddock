@@ -7,11 +7,12 @@
 Один статический бинарник (`CGO_ENABLED=0`) без Python, Node.js и внешних зависимостей.<br>
 Работает локально на вашем ПК или в Docker на домашнем NAS — пульт управления открывается прямо в браузере, а для автоматизации доступны CLI-подкоманды.
 
-[![Скачать исходники](https://img.shields.io/badge/Скачать-бесплатно,_ZIP-2ea44f?style=for-the-badge)](https://github.com/PXSYS13/clouddock/archive/refs/heads/main.zip)
+[![Скачать релиз](https://img.shields.io/badge/Скачать-готовый_релиз-2ea44f?style=for-the-badge)](https://github.com/PXSYS13/clouddock/releases)
 [![Инструкция](https://img.shields.io/badge/Инструкция-как_начать-2563eb?style=for-the-badge)](INSTRUCTION.md)
 [![Поддержать](https://img.shields.io/badge/Поддержать-DonationAlerts-ff375f?style=for-the-badge)](https://dalink.to/davronsvv)
 [![Безопасность](https://img.shields.io/badge/Безопасность-как_проверить_самому-5b5bd6?style=for-the-badge)](SECURITY.md)
 
+[![CI](https://github.com/PXSYS13/clouddock/actions/workflows/ci.yml/badge.svg)](https://github.com/PXSYS13/clouddock/actions/workflows/ci.yml)
 [![Тестирование](https://img.shields.io/badge/Открытое_тестирование-нужны_отзывы-f59e0b)](docs/MANUAL_TEST.md)
 [![Telegram](https://img.shields.io/badge/Telegram-@davronsv-2CA5E0?logo=telegram&logoColor=white)](https://t.me/davronsv)
 [![YouTube](https://img.shields.io/badge/YouTube-@davronsv-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@davronsv)
@@ -142,7 +143,12 @@ CloudDock закрывает сразу четыре частые задачи �
 
 Полная пошаговая инструкция с разбором подключения каждого типа хранилищ и частых ошибок — в [**INSTRUCTION.md**](INSTRUCTION.md).
 
-### Windows / macOS / Linux (из исходников или готового бинарника)
+### Готовый бинарник (без установки Go)
+
+1. Откройте страницу [**Releases**](https://github.com/PXSYS13/clouddock/releases) и скачайте архив для вашей системы (`windows_amd64.zip`, `darwin_arm64.tar.gz`, `linux_amd64.tar.gz` и др.).
+2. Распакуйте и запустите `clouddock.exe` (Windows) или `./clouddock` (macOS / Linux) — внутри архива также лежат `INSTRUCTION.md`, `start.bat`, `start.command`, `start.sh`.
+
+### Сборка из исходного кода
 
 Требуется **Go 1.27+** (только для первой сборки; готовый бинарник работает сам по себе, без Go).
 
@@ -178,11 +184,17 @@ clouddock version                                                       # Пок
 
 ### Docker (для домашнего NAS / сервера)
 
+Готовый мультиархитектурный образ (`linux/amd64`, `linux/arm64`) публикуется в GitHub Container Registry:
+
 ```bash
-docker compose up -d
+docker run -d --name clouddock \
+  -p 127.0.0.1:8090:8090 \
+  -v ./data:/data -v ./logs:/logs \
+  -e CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
+  ghcr.io/pxsys13/clouddock:v0.3.0-beta.1
 ```
 
-В `docker-compose.yml` уже настроены тома `./data:/data` и `./logs:/logs`, а при необходимости можно пробросить каталоги вашего NAS (например `/mnt/nas/backups:/mnt/backups`).
+Или через локальную сборку `docker compose up -d`: в `docker-compose.yml` уже настроены тома `./data:/data` и `./logs:/logs`, а при необходимости можно пробросить каталоги вашего NAS (например `/mnt/nas/backups:/mnt/backups`).
 
 Для доступа к веб-интерфейсу по локальной сети (LAN) включите явный режим `--lan`, задайте Bearer-токен и при желании TLS-сертификаты:
 
@@ -234,6 +246,7 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 |---|---|
 | [**INSTRUCTION.md**](INSTRUCTION.md) | Пошаговая инструкция для пользователей и тестировщиков: установка, облака, NAS, 3-2-1, E2EE, `.cdbackup`, частые ошибки |
 | [**docs/MANUAL_TEST.md**](docs/MANUAL_TEST.md) | Готовый чек-лист ручного тестирования всех 9 экранов WebUI, CLI, NetGuard и провайдеров |
+| [**CHANGELOG.md**](CHANGELOG.md) | История релизов и изменений CloudDock |
 | [**CONTRIBUTING.md**](CONTRIBUTING.md) | Руководство для тестировщиков и разработчиков: карта кода, команды проверок и инварианты безопасности |
 | [**SECURITY.md**](SECURITY.md) | Детали криптографии, `NetGuard`, SFTP TOFU, `.cdbackup`, нулевой телеметрии и самопроверки |
 | [**docs/security/THREAT_MODEL.md**](docs/security/THREAT_MODEL.md) | Модель угроз и матрица защитных механизмов |

@@ -7,8 +7,10 @@ import (
 	"strings"
 )
 
+// Version is overridden at build time via -ldflags "-X github.com/PXSYS13/clouddock/internal/config.Version=...".
+var Version = "0.3.0"
+
 const (
-	Version     = "0.3.0"
 	DefaultAddr = "127.0.0.1:8090"
 )
 

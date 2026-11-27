@@ -1,5 +1,7 @@
 services:
   clouddock:
+    # Можно собирать локально или использовать готовый образ из GHCR:
+    # image: ghcr.io/pxsys13/clouddock:latest
     build: .
     container_name: clouddock
     restart: unless-stopped
@@ -8,7 +10,10 @@ services:
     volumes:
       - ./data:/data
       - ./logs:/logs
-      # Mount local NAS / backup directories as needed:
+      # Подключите локальные каталоги NAS / диски при необходимости:
       # - /mnt/nas/backups:/mnt/backups
     environment:
       - TZ=UTC
+      # Для доступа по локальной сети задайте свой длинный случайный токен
+      # (если не задан, CloudDock сгенерирует одноразовый CSPRNG-токен при старте и выведет его в логи контейнера):
+      # - CLOUDDOCK_API_TOKEN=replace-with-long-random-secret
