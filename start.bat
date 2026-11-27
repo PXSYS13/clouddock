@@ -7,7 +7,7 @@ if not exist "clouddock.exe" (
   set CGO_ENABLED=0
   go build -trimpath -ldflags="-s -w" -o clouddock.exe ./cmd/clouddock
   if errorlevel 1 (
-    echo [CloudDock] Build failed. Make sure Go 1.24+ is installed.
+    echo [CloudDock] Build failed. Make sure Go 1.27+ is installed.
     pause
     exit /b 1
   )

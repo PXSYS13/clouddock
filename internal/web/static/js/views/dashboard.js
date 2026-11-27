@@ -7,6 +7,7 @@ import {
   closeModal,
   el,
   emptyState,
+  endpointStatusLabel,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -20,9 +21,16 @@ import {
   taskStateInfo,
   toast,
 } from '../ui.js';
+import {
+  findCleanCompletedRun,
+  noteCompletedRunVisit,
+  renderAuthorFlagCard,
+  renderAuthorPennant,
+} from '../support_nudge.js';
 
 export function renderDashboard(root, app) {
   let destroyed = false;
+  let visitNotedForRun = null;
   let state = {
     status: null,
     endpoints: [],
@@ -34,6 +42,7 @@ export function renderDashboard(root, app) {
   };
 
   const kpiHost = el('section', { className: 'kpi-grid' });
+  const flagHost = el('div', { className: 'is-hidden' });
   const quickHost = el('section', { className: 'card' });
   const activeHost = el('section', { className: 'card' });
   const quotaHost = el('section', { className: 'card' });
@@ -52,6 +61,7 @@ export function renderDashboard(root, app) {
   app.setTopbarActions([refreshBtn]);
 
   root.appendChild(kpiHost);
+  root.appendChild(flagHost);
   root.appendChild(quickHost);
   root.appendChild(activeHost);
   root.appendChild(quotaHost);
@@ -134,6 +144,7 @@ export function renderDashboard(root, app) {
     }
 
     renderKPIs();
+    renderAuthorSection();
     renderActiveTasks();
     renderQuotaCards();
     renderRecentRuns();
@@ -141,13 +152,38 @@ export function renderDashboard(root, app) {
     refreshBtn.disabled = false;
   }
 
+  function renderAuthorSection() {
+    clear(flagHost);
+    const cleanRun = findCleanCompletedRun(state.runs, app.getActiveTasks());
+    if (!cleanRun) {
+      flagHost.classList.add('is-hidden');
+      app.setTopbarActions([refreshBtn]);
+      return;
+    }
+    if (visitNotedForRun !== cleanRun.id) {
+      visitNotedForRun = cleanRun.id;
+      noteCompletedRunVisit(cleanRun);
+    }
+    const pennant = renderAuthorPennant(cleanRun, () => renderAuthorSection());
+    app.setTopbarActions(pennant ? [pennant, refreshBtn] : [refreshBtn]);
+
+    const card = renderAuthorFlagCard(cleanRun, () => renderAuthorSection());
+    if (card) {
+      flagHost.classList.remove('is-hidden');
+      flagHost.appendChild(card);
+    } else {
+      flagHost.classList.add('is-hidden');
+    }
+  }
+
   function renderKPIs() {
     clear(kpiHost);
 
     const totalEndpoints = state.endpoints.length;
-    const okEndpoints = state.endpoints.filter(
-      (e) => !e.last_error && (!e.status || e.status === 'ok' || e.status === 'connected' || e.status === 'ready'),
-    ).length;
+    const okEndpoints = state.endpoints.filter((e) => {
+      const st = String(e.status || '').toLowerCase();
+      return !e.last_error && (!st || st === 'ok' || st === 'online' || st === 'connected' || st === 'ready');
+    }).length;
 
     const totalPinned = state.pinned.length;
     const watchingPinned = state.pinned.filter((p) => p.enabled && p.watch_fs).length;
@@ -504,7 +540,7 @@ export function renderDashboard(root, app) {
                 el('div', { className: 'storage-kind', text: providerLabel(ep.kind) }),
               ),
             ),
-            badge(ep.last_error ? 'Ошибка' : ep.status || 'Готово', statusTone),
+            badge(endpointStatusLabel(ep), statusTone),
           ),
           el(
             'div',

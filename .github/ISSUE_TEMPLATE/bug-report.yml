@@ -1,0 +1,70 @@
+name: "Сообщение об ошибке (Bug Report)"
+description: "Сообщить о баге в синхронизации, провайдере, WebUI, CLI или безопасности"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Перед созданием задачи проверьте раздел частых проблем в [INSTRUCTION.md](https://github.com/PXSYS13/clouddock/blob/main/INSTRUCTION.md).
+        Если проблема касается уязвимости безопасности — пожалуйста, напишите напрямую автору, не публикуя эксплойт открыто.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Платформа"
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+        - "Docker / NAS"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Версия CloudDock"
+      placeholder: "v0.3.0 (вывод clouddock version)"
+    validations:
+      required: true
+
+  - type: input
+    id: component
+    attributes:
+      label: "Компонент / провайдер"
+      placeholder: "Например: s3 (Selectel), smb, crypt, WebUI #/dedup, CLI sync"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Шаги воспроизведения"
+      placeholder: |
+        1. Открыл экран ...
+        2. Нажал ...
+        3. Получил ошибку ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Ожидаемое и фактическое поведение"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Фрагмент лога или текст ошибки (без секретов)"
+      render: text
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Проверка приватности"
+      options:
+        - label: "Я убрал из текста и скриншотов все пароли, токены, ключи API, приватные IP/домены и data/vault.key"
+          required: true

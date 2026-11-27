@@ -3,6 +3,7 @@
 // two-step safe delete: delete-plan (dry-run modal) -> delete-execute (plan_id, plan_hash, confirm_delete_count).
 
 import { api, asList } from '../api.js';
+import { maybeNotifySupportMilestone } from '../support_nudge.js';
 import {
   badge,
   clear,
@@ -548,6 +549,14 @@ export function renderDedup(root, app) {
                     `Удаление дубликатов выполнено (${actualDeleted} копий, освобождено ${formatBytes(actualFreed)})`,
                     'ok',
                   );
+                  if (actualDeleted > 0) {
+                    maybeNotifySupportMilestone({
+                      title: `Освобождено ${formatBytes(actualFreed)}`,
+                      detail:
+                        'Дубликаты безопасно очищены с защитой последней копии. CloudDock бесплатен и поддерживается донатами.',
+                      hasError: false,
+                    });
+                  }
                   // Remove deleted copies from current view cleanly until next scan
                   const deletedKeys = new Set(chosen.map((c) => copyKey(c)));
                   groups = groups

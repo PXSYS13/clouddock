@@ -11,6 +11,7 @@ import {
   confirmModal,
   el,
   emptyState,
+  endpointStatusLabel,
   formatBytes,
   formatDateTime,
   icon,
@@ -262,6 +263,7 @@ export function renderStorages(root, app) {
   let endpoints = [];
   let presets = [];
   let presetCategory = 'all';
+  let presetQuery = '';
   let presetsCollapsed = false;
 
   const gridHost = el('div');
@@ -373,64 +375,99 @@ export function renderStorages(root, app) {
       return;
     }
 
+    const searchInput = el('input', {
+      type: 'search',
+      className: 'input preset-search-input',
+      placeholder: 'Поиск пресета (Яндекс, S3, NAS, Synology, Swift, Zstd…)',
+      value: presetQuery,
+      ariaLabel: 'Поиск пресетов хранилищ',
+    });
+
     const catBar = el('div', { className: 'preset-category-bar' });
-    for (const cat of PRESET_CATEGORIES) {
-      const count = cat.id === 'all' ? presets.length : presets.filter((p) => p.category === cat.id).length;
-      catBar.appendChild(
-        el('button', {
-          type: 'button',
-          className: presetCategory === cat.id ? 'chip is-active' : 'chip',
-          text: `${cat.label} (${count})`,
-          on: {
-            click: () => {
-              presetCategory = cat.id;
-              renderPresetsCatalog();
-            },
-          },
-        }),
-      );
-    }
-    presetsHost.appendChild(catBar);
+    const galleryHost = el('div', { className: 'stack-sm' });
 
-    const filtered = presetCategory === 'all' ? presets : presets.filter((p) => p.category === presetCategory);
-    if (filtered.length === 0) {
-      presetsHost.appendChild(emptyState('cloud', 'В этой категории нет пресетов', 'Выберите другую категорию выше.'));
-      return;
-    }
+    function renderPresetChipsAndGallery() {
+      clear(catBar);
+      const q = presetQuery.trim().toLowerCase();
+      const queryMatched = q
+        ? presets.filter((p) => {
+            const hay = `${p.name || ''} ${p.id || ''} ${p.kind || ''} ${p.description || ''}`.toLowerCase();
+            return hay.includes(q);
+          })
+        : presets;
 
-    const gallery = el('div', { className: 'preset-gallery' });
-    for (const preset of filtered) {
-      const tagBadge = preset.supports_oauth
-        ? badge('OAuth2', 'cyan')
-        : preset.kind === 'crypt'
-          ? badge('E2EE', 'cyan')
-          : preset.kind === 'compress'
-            ? badge('Zstd', 'cyan')
-            : preset.kind === 'union'
-              ? badge('Union', 'cyan')
-              : preset.kind === 'http'
-                ? badge('Read-Only', 'warn')
-                : badge(String(preset.kind || '').toUpperCase());
-
-      gallery.appendChild(
-        el(
-          'button',
-          {
+      for (const cat of PRESET_CATEGORIES) {
+        const count =
+          cat.id === 'all' ? queryMatched.length : queryMatched.filter((p) => p.category === cat.id).length;
+        catBar.appendChild(
+          el('button', {
             type: 'button',
-            className: 'preset-card',
-            on: { click: () => openEndpointModal(null, { preset }) },
-          },
+            className: presetCategory === cat.id ? 'chip is-active' : 'chip',
+            text: `${cat.label} (${count})`,
+            on: {
+              click: () => {
+                presetCategory = cat.id;
+                renderPresetChipsAndGallery();
+              },
+            },
+          }),
+        );
+      }
+
+      clear(galleryHost);
+      const filtered =
+        presetCategory === 'all' ? queryMatched : queryMatched.filter((p) => p.category === presetCategory);
+      if (filtered.length === 0) {
+        galleryHost.appendChild(
+          emptyState('search', 'Пресеты не найдены', 'Попробуйте другой поисковый запрос или выберите категорию «Все».'),
+        );
+        return;
+      }
+
+      const gallery = el('div', { className: 'preset-gallery' });
+      for (const preset of filtered) {
+        const tagBadge = preset.supports_oauth
+          ? badge('OAuth2', 'cyan')
+          : preset.kind === 'crypt'
+            ? badge('E2EE', 'cyan')
+            : preset.kind === 'compress'
+              ? badge('Zstd', 'cyan')
+              : preset.kind === 'union'
+                ? badge('Union', 'cyan')
+                : preset.kind === 'http'
+                  ? badge('Read-Only', 'warn')
+                  : badge(String(preset.kind || '').toUpperCase());
+
+        gallery.appendChild(
           el(
-            'div',
-            { className: 'preset-card-head' },
-            el('span', { className: 'preset-card-title' }, icon(providerIcon(preset.kind), 'cd-icon-sm'), el('span', { text: preset.name })),
-            tagBadge,
+            'button',
+            {
+              type: 'button',
+              className: 'preset-card',
+              on: { click: () => openEndpointModal(null, { preset }) },
+            },
+            el(
+              'div',
+              { className: 'preset-card-head' },
+              el('span', { className: 'preset-card-title' }, icon(providerIcon(preset.kind), 'cd-icon-sm'), el('span', { text: preset.name })),
+              tagBadge,
+            ),
+            el('div', { className: 'preset-card-desc', text: preset.description || '' }),
           ),
-          el('div', { className: 'preset-card-desc', text: preset.description || '' }),
-        ),
-      );
+        );
+      }
+      galleryHost.appendChild(gallery);
     }
-    presetsHost.appendChild(gallery);
+
+    searchInput.addEventListener('input', () => {
+      presetQuery = searchInput.value;
+      renderPresetChipsAndGallery();
+    });
+
+    presetsHost.appendChild(el('div', { className: 'preset-toolbar' }, searchInput));
+    presetsHost.appendChild(catBar);
+    presetsHost.appendChild(galleryHost);
+    renderPresetChipsAndGallery();
   }
 
   async function loadEndpoints() {
@@ -648,7 +685,7 @@ export function renderStorages(root, app) {
             el('div', { className: 'storage-kind', text: providerLabel(ep.kind) }),
           ),
         ),
-        badge(ep.last_error ? 'Ошибка' : ep.status || 'Готово', ep.last_error ? 'danger' : 'ok'),
+        badge(endpointStatusLabel(ep), ep.last_error ? 'danger' : 'ok'),
       ),
       el('div', { className: 'cell-path text-secondary', text: endpointSummary }),
       badgesRow,
@@ -664,7 +701,7 @@ export function renderStorages(root, app) {
         ),
       ),
       ep.last_error ? el('div', { className: 'alert alert-danger' }, icon('alert', 'cd-icon-sm'), el('span', { text: ep.last_error })) : null,
-      el('div', { className: 'btn-row' }, testBtn, indexBtn, browseBtn, versionsBtn, editBtn, delBtn),
+      el('div', { className: 'btn-row storage-actions' }, testBtn, indexBtn, browseBtn, versionsBtn, editBtn, delBtn),
     );
   }
 

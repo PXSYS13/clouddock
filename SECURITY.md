@@ -32,7 +32,7 @@
 - **OAuth2 Authorization Code + PKCE S256 (`internal/oauth`):** 32-байтный CSPRNG `code_verifier`, вызов `code_challenge_method=S256`, одноразовый HMAC-подписанный `state` с TTL 5 минут (защита от replay и CSRF), строгая проверка локального `redirect_uri`, `Cache-Control: no-store` на `/oauth/callback` и жёстко заданный относительный редирект `/#/storages?...` (защита от Open Redirect).
 - **Локальные папки (`internal/provider/local`):** операции изолированы через Go 1.27 `os.OpenRoot`, блокируются симлинки, Windows NTFS junctions, UNC-пути (`\\host\share`, `\/host\share`, `/\host\share`), NT-пути (`\??\`), NTFS Alternate Data Streams (`file:ads`) и зарезервированные имена (`CON`, `NUL`, `COM1`..`LPT9`). Флаг `allow_unc` запрещён на уровне API.
 - **Самозащита `data/`:** каталог `data/` (содержащий `vault.key` и `clouddock.db`) принудительно исключён из индексации, выгрузки и `ArchivePull`.
-- **Входящие списки от облаков:** каждый путь, полученный от любого из 19 удалённых провайдеров, проходит строгий `ValidateRelPath` до записи на диск.
+- **Входящие списки от облаков:** каждый путь, полученный от любого из 22 удалённых провайдеров, проходит строгий `ValidateRelPath` до записи на диск.
 - **SFTP (личный NAS):** `ssh.InsecureIgnoreHostKey()` полностью запрещён. Двухшаговый **TOFU-зонд (`ProbeHostKey`)** получает SHA-256 отпечаток на этапе KEX до отправки пароля/ключа.
 - **SMB2/SMB3 (личный NAS):** TCP-соединение открывается строго через `NetGuard.DialContext` и передаётся в `smb2.Dialer.DialContext`; атомарная запись через временный файл и запрет следования симлинкам.
 - **FTP / FTPS:** по умолчанию требуется Explicit/Implicit FTPS (TLS 1.2+) с `DialWithTrustPasvIP(false)` и опциональной привязкой SHA-256 отпечатка сертификата. Незашифрованный FTP включается только явной галочкой с предупреждением.
@@ -53,8 +53,14 @@
 
 - **Портативный зашифрованный бэкап конфигурации (`.cdbackup`, `internal/security/backup.go`):**
   - Шифрование **Argon2id** (RFC 9106: `time=3, memory=64 MiB, threads=4`, 32-байтная CSPRNG соль) + **AES-256-GCM** (96-битный CSPRNG nonce, AAD `clouddock-backup-v1`).
-  - Строгая проверка границ KDF до вычисления (`time 1..10`, `memory 8..512 MiB`, `threads 1..16`, `raw <= 32 MiB`) для защиты от DoS при импорте недоверенных файлов; при импорте каждое хранилище, путь, правило NetGuard и задание повторно валидируются, а секреты перешифровываются в локальный `Vault` нового хоста.
+  - Строгая проверка границ KDF до вычисления (`time 1..6`, `memory 8..128 MiB`, `threads 1..8`, `raw <= 32 MiB`, не более 2 одновременных KDF-вычислений через семафор) для защиты от DoS при импорте недоверенных файлов; при импорте каждое хранилище, путь, правило NetGuard и задание повторно валидируются, а секреты перешифровываются в локальный `Vault` нового хоста.
 - **Пиннинг TLS-сертификатов (`VerifyConnection`):** проверка SHA-256 отпечатка в `internal/security/tls.go` и `internal/provider/ftp/ftp.go` выполняется через `VerifyConnection` с `SessionTicketsDisabled: true`, исключая обход проверки при возобновлении TLS-сессий (gosec G123).
+
+## 6. Экран «Поддержать» и уведомления без телеметрии
+
+- **Встроенные локальные ресурсы:** QR-код (`internal/web/static/donate-qr.png`) и список поддержавших (`internal/web/static/supporters.json`) вшиты в бинарник через `//go:embed` — вкладка **«Поддержать»** (`#/support`) не делает ни одного запроса в интернет.
+- **Только обычные внешние ссылки:** переход на DonationAlerts (`https://dalink.to/davronsvv`), Telegram (`https://t.me/davronsv`), YouTube или GitHub происходит только по явному клику пользователя (`target="_blank" rel="noopener noreferrer"`). Список разрешённых ссылок в `js/support_nudge.js` зафиксирован строгим белым списком в `internal/web/embed_test.go`.
+- **Никакой слежки:** настройки показа редких уведомлений после успешных бэкапов хранятся только в `localStorage` вашего браузера (фиксируются лишь метки времени и флаг «Скрыть напоминания», без идентификаторов и без отправки куда-либо).
 
 ## Как проверить самостоятельно
 

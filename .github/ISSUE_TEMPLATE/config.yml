@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Инструкция по запуску и настройке (INSTRUCTION.md)"
+    url: https://github.com/PXSYS13/clouddock/blob/main/INSTRUCTION.md
+    about: "Пошаговый разбор установки, подключения облаков/NAS, шифрования и частых ошибок"
+  - name: "Чек-лист ручного тестирования (docs/MANUAL_TEST.md)"
+    url: https://github.com/PXSYS13/clouddock/blob/main/docs/MANUAL_TEST.md
+    about: "Готовый сценарий проверки всех 9 экранов WebUI, CLI, NetGuard и провайдеров"
+  - name: "Обсуждения и вопросы — Telegram @davronsv"
+    url: https://t.me/davronsv
+    about: "Новости релизов, обсуждение с тестировщиками и быстрая обратная связь"
+  - name: "Поддержать развитие проекта (DonationAlerts)"
+    url: https://dalink.to/davronsvv
+    about: "CloudDock полностью бесплатен и поддерживается добровольными донатами"

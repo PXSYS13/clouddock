@@ -11,6 +11,7 @@ import {
   formatSpeed,
   icon,
   isTaskActive,
+  jobTypeLabel,
   progressBar,
   taskStateInfo,
   toast,
@@ -23,6 +24,8 @@ import { renderJobs } from './views/jobs.js';
 import { renderDiff } from './views/diff.js';
 import { renderDedup } from './views/dedup.js';
 import { renderSecurity } from './views/security.js';
+import { renderSupport } from './views/support.js';
+import { maybeNotifySupportMilestone } from './support_nudge.js';
 
 const ROUTES = [
   {
@@ -88,6 +91,14 @@ const ROUTES = [
     subtitle: 'Шифрование Vault (AES-256-GCM), правила исходящего файрвола Default-Deny и журнал сети',
     icon: 'shield',
     render: renderSecurity,
+  },
+  {
+    path: '/support',
+    navLabel: 'Поддержать',
+    title: 'Поддержать проект',
+    subtitle: 'Бесплатный открытый проект, который развивается за счёт добровольных донатов сообщества',
+    icon: 'heart',
+    render: renderSupport,
   },
 ];
 
@@ -398,11 +409,27 @@ class AppController {
           this._updateNavBadges();
 
           if (terminalState === 'failed' || terminalState === 'error') {
-            toast(`Ошибка задачи: ${merged.last_error || merged.kind || taskId}`, 'danger', 6500);
+            toast(`Ошибка задачи: ${merged.last_error || jobTypeLabel(merged.kind) || taskId}`, 'danger', 6500);
           } else if (terminalState === 'canceled' || terminalState === 'cancelled') {
-            toast(`Задача отменена: ${merged.kind || taskId}`, 'warn');
+            toast(`Задача отменена: ${jobTypeLabel(merged.kind) || taskId}`, 'warn');
           } else {
-            toast(`Задача завершена: ${merged.kind || taskId}`, 'ok');
+            const kind = String(merged.kind || '').toLowerCase();
+            toast(`Задача завершена: ${jobTypeLabel(kind) || taskId}`, 'ok');
+            const isBackupMilestone =
+              kind === 'sync' ||
+              kind === 'pinned_sync' ||
+              kind === 'cloud_sync' ||
+              kind === 'archive_pull' ||
+              kind === 'fanout_replicate' ||
+              kind === 'replicate';
+            if (isBackupMilestone && Number(merged.errors_count || 0) === 0) {
+              maybeNotifySupportMilestone({
+                title: 'Бэкап выполнен успешно',
+                detail:
+                  'Файлы защищены и проверены. CloudDock бесплатен и поддерживается добровольными донатами — можно поддержать развитие проекта.',
+                hasError: false,
+              });
+            }
           }
           this.refreshTasks();
         } else {

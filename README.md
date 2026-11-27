@@ -7,17 +7,64 @@
 Один статический бинарник (`CGO_ENABLED=0`) без Python, Node.js и внешних зависимостей.<br>
 Работает локально на вашем ПК или в Docker на домашнем NAS — пульт управления открывается прямо в браузере, а для автоматизации доступны CLI-подкоманды.
 
+[![Скачать исходники](https://img.shields.io/badge/Скачать-бесплатно,_ZIP-2ea44f?style=for-the-badge)](https://github.com/PXSYS13/clouddock/archive/refs/heads/main.zip)
+[![Инструкция](https://img.shields.io/badge/Инструкция-как_начать-2563eb?style=for-the-badge)](INSTRUCTION.md)
+[![Поддержать](https://img.shields.io/badge/Поддержать-DonationAlerts-ff375f?style=for-the-badge)](https://dalink.to/davronsvv)
 [![Безопасность](https://img.shields.io/badge/Безопасность-как_проверить_самому-5b5bd6?style=for-the-badge)](SECURITY.md)
-[![Архитектура](https://img.shields.io/badge/Архитектура-DESIGN.md-2563eb?style=for-the-badge)](docs/architecture/DESIGN.md)
-[![Модель угроз](https://img.shields.io/badge/Модель_угроз-THREAT__MODEL.md-0f766e?style=for-the-badge)](docs/security/THREAT_MODEL.md)
-[![Исследование экосистемы](https://img.shields.io/badge/Экосистема-ECOSYSTEM__RESEARCH.md-7c3aed?style=for-the-badge)](docs/research/ECOSYSTEM_RESEARCH.md)
 
+[![Тестирование](https://img.shields.io/badge/Открытое_тестирование-нужны_отзывы-f59e0b)](docs/MANUAL_TEST.md)
+[![Telegram](https://img.shields.io/badge/Telegram-@davronsv-2CA5E0?logo=telegram&logoColor=white)](https://t.me/davronsv)
+[![YouTube](https://img.shields.io/badge/YouTube-@davronsv-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@davronsv)
 ![Windows · macOS · Linux · Docker NAS](https://img.shields.io/badge/Windows_·_macOS_·_Linux_·_Docker_NAS-555)
 ![Go 1.27 · Zero CGO](https://img.shields.io/badge/Go_1.27-CGO__ENABLED%3D0-00ADD8)
 ![26 провайдеров · 44 пресета](https://img.shields.io/badge/26_провайдеров-44_пресета-10b981)
 ![Лицензия MIT](https://img.shields.io/badge/лицензия-MIT-green)
 
 </div>
+
+> [!IMPORTANT]
+> **Открытое тестирование (`v0.3.0`) — помогите сделать CloudDock лучше!**
+> Программа уже полностью работоспособна и открыта для тестирования на реальных облаках и домашних NAS.
+> - Пошаговый запуск и настройка: [**INSTRUCTION.md**](INSTRUCTION.md)
+> - Чек-лист проверки всех функций: [**docs/MANUAL_TEST.md**](docs/MANUAL_TEST.md)
+> - Оставить отзыв или отчёт: [**Отчёт тестировщика**](https://github.com/PXSYS13/clouddock/issues/new?template=test-report.yml) · [**Сообщить о баге**](https://github.com/PXSYS13/clouddock/issues/new?template=bug-report.yml) · [**Telegram @davronsv**](https://t.me/davronsv)
+> - **CloudDock полностью бесплатен и поддерживается добровольными донатами** ([DonationAlerts](https://dalink.to/davronsvv)) — без подписок, без платных «Pro»-версий и без телеметрии.
+
+---
+
+## Интерфейс программы
+
+Пульт управления открывается локально на `http://127.0.0.1:8090`, поддерживает **тёмную и светлую тему** и работает без единого внешнего CDN-запроса:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+    <img src="docs/screenshots/dashboard-dark.png" alt="CloudDock — Главный экран «Центр Бэкапов»" width="100%">
+  </picture>
+</p>
+
+<details>
+<summary><b>Ещё скриншоты: светлая тема, каталог 44 пресетов облаков и NAS, экран «Поддержать»</b></summary>
+
+<p align="center">
+  <b>Светлая тема — «Центр Бэкапов»</b><br>
+  <img src="docs/screenshots/dashboard-light.png" alt="CloudDock — Светлая тема" width="100%">
+</p>
+
+<p align="center">
+  <b>«Облака и NAS» — подключённые хранилища и поиск по 44 пресетам</b><br>
+  <img src="docs/screenshots/storages-dark.png" alt="CloudDock — Облака и NAS (44 пресета)" width="100%">
+</p>
+
+<p align="center">
+  <b>«Поддержать» — локальный QR-код, список поддержавших и ноль телеметрии</b><br>
+  <img src="docs/screenshots/support-dark.png" alt="CloudDock — Экран Поддержать" width="100%">
+</p>
+
+</details>
+
+---
 
 ## Зачем нужен CloudDock
 
@@ -65,19 +112,19 @@ CloudDock закрывает сразу четыре частые задачи �
 | | `crypt` | Клиентское сквозное шифрование (как `rclone crypt`) поверх **ЛЮБОГО** бэкенда (включая стек `compress -> crypt -> union -> облака`): Argon2id + HKDF-SHA256 + 64 KiB чанки AES-256-GCM + шифрование имён |
 
 - **Честная 3-way синхронизация:** хранит базовое состояние обеих сторон отдельно, корректно распознаёт переименования и не плодит ложные конфликты, когда облако перезаписывает `mtime`.
-- **Сравнение нескольких хранилищ (`Diff`):** наглядное сопоставление 2..N облаков и дисков с точечным копированием нужных файлов.
-- **Поиск дубликатов с защитой последней копии:** находит точные дубли (по хешу) и вероятные (по имени и размеру), считает освобождаемое место и **физически не позволяет удалить все копии файла** — серверный инвариант `minKeep >= 1` плюс двухшаговое удаление (Dry-Run с одноразовой HMAC-подписью и живой проверкой `Stat` выживающей копии прямо перед удалением).
+- **Сравнение нескольких хранилищ (`#/diff`):** наглядное сопоставление 2..N облаков и дисков с точечным копированием нужных файлов.
+- **Поиск дубликатов с защитой последней копии (`#/dedup`):** находит точные дубли (по хешу) и вероятные (по имени и размеру), считает освобождаемое место и **физически не позволяет удалить все копии файла** — серверный инвариант `minKeep >= 1` плюс двухшаговое удаление (Dry-Run с одноразовой HMAC-подписью и живой проверкой `Stat` выживающей копии прямо перед удалением).
 - **Единый поиск по всем облакам (`#/search` и `clouddock search`):** мгновенный поиск по имени и пути (включая кириллицу без учёта регистра) с фильтрами по облаку, расширению, размеру и сортировке.
-- **Менеджер версий (`.clouddock_versions`):** просмотр истории версий каждого файла, восстановление в 1 клик с сохранением текущей копии и политика очистки (`keep_last`, `keep_days`, режим Dry-Run).
+- **Менеджер версий (`.clouddock_versions`):** просмотр истории версий каждого файла прямо с карточки хранилища, восстановление в 1 клик с сохранением текущей копии и политика очистки (`keep_last`, `keep_days`, режим Dry-Run).
 - **Портативный зашифрованный бэкап настроек (`.cdbackup`):** перенос всех хранилищ, зашифрованных секретов Vault, папок, заданий и правил NetGuard на новый ПК/NAS в одном файле, защищённом Argon2id + AES-256-GCM.
-- **Ограничение скорости (`--bwlimit` и настройка в WebUI):** глобальный token-bucket лимитер в КБ/с, переключаемый на лету без перезапуска.
+- **Ограничение скорости (`--bwlimit` и настройка в WebUI):** глобальный token-bucket лимитер в КиБ/с, переключаемый на лету без перезапуска.
 
 ### 3. Центр Бэкапов + личный NAS
 
 Главный экран даёт **4 быстрые операции в один клик**, без сложной возни с конфигами:
 
 1. **Скачать облака на ПК** — забрать архивную копию из одного или нескольких облаков на локальный или внешний диск.
-2. **Размножить по облакам (3-2-1)** — потоковая репликация «прочитать один раз → раздать сразу в N хранилищ» с изоляцией медленных/недоступных целей и проверкой целостности **SHA-256**.
+2. **Размножить по облакам (3-2-1)** — потоковая репликация «прочитать один раз -> раздать сразу в N хранилищ» с изоляцией медленных/недоступных целей и проверкой целостности **SHA-256**.
 3. **Сравнить и очистить** — найти расхождения между дисками и облаками и безопасно удалить лишние дубликаты.
 4. **Подключить личный NAS** — быстрый мастер для Synology, QNAP, TrueNAS, роутеров Keenetic и Linux-серверов по **SMB, SFTP, FTPS, WebDAV или Seafile**.
 
@@ -92,6 +139,8 @@ CloudDock закрывает сразу четыре частые задачи �
 ---
 
 ## Быстрый старт
+
+Полная пошаговая инструкция с разбором подключения каждого типа хранилищ и частых ошибок — в [**INSTRUCTION.md**](INSTRUCTION.md).
 
 ### Windows / macOS / Linux (из исходников или готового бинарника)
 
@@ -139,7 +188,7 @@ docker compose up -d
 
 ```bash
 CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
-  ./clouddock --addr 0.0.0.0:8090 --lan --no-browser \
+  ./clouddock serve --addr 0.0.0.0:8090 --lan --no-browser \
   --tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem
 ```
 
@@ -177,13 +226,20 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 
 ---
 
-## Архитектура и документация
+## Открытая документация
 
-- [**Архитектурная спецификация (`docs/architecture/DESIGN.md`)**](docs/architecture/DESIGN.md) — структура пакетов, схема SQLite WAL, 3-way планировщик, 3-2-1 Fan-Out и карта 7 экранов WebUI.
-- [**Исследование GitHub-экосистемы (`docs/research/ECOSYSTEM_RESEARCH.md`)**](docs/research/ECOSYSTEM_RESEARCH.md) — разбор практик и инструментов `rclone`, `restic`, `kopia`, `syncthing`, `alist`.
-- [**План v0.2.0 (`docs/plans/V02_MULTICLOUD_PLAN.md`)**](docs/plans/V02_MULTICLOUD_PLAN.md) — дизайн 20 бэкендов, E2EE `crypt`, OAuth2 PKCE, версионирования и лимитера скорости.
-- [**Модель угроз (`docs/security/THREAT_MODEL.md`)**](docs/security/THREAT_MODEL.md) — матрица угроз и защитных механизмов.
-- [**Политика безопасности (`SECURITY.md`)**](SECURITY.md) — детали криптографии, `NetGuard`, SFTP TOFU и самопроверки.
+Вся документация проекта выложена в открытом доступе для тестировщиков и разработчиков:
+
+| Документ | О чём |
+|---|---|
+| [**INSTRUCTION.md**](INSTRUCTION.md) | Пошаговая инструкция для пользователей и тестировщиков: установка, облака, NAS, 3-2-1, E2EE, `.cdbackup`, частые ошибки |
+| [**docs/MANUAL_TEST.md**](docs/MANUAL_TEST.md) | Готовый чек-лист ручного тестирования всех 9 экранов WebUI, CLI, NetGuard и провайдеров |
+| [**CONTRIBUTING.md**](CONTRIBUTING.md) | Руководство для тестировщиков и разработчиков: карта кода, команды проверок и инварианты безопасности |
+| [**SECURITY.md**](SECURITY.md) | Детали криптографии, `NetGuard`, SFTP TOFU, `.cdbackup`, нулевой телеметрии и самопроверки |
+| [**docs/security/THREAT_MODEL.md**](docs/security/THREAT_MODEL.md) | Модель угроз и матрица защитных механизмов |
+| [**docs/architecture/DESIGN.md**](docs/architecture/DESIGN.md) | Архитектурная спецификация, схема SQLite WAL, 3-way планировщик и 3-2-1 Fan-Out |
+| [**docs/research/ECOSYSTEM_RESEARCH.md**](docs/research/ECOSYSTEM_RESEARCH.md) | Исследование GitHub-экосистемы (`rclone`, `restic`, `kopia`, `syncthing`, `alist`) |
+| [**docs/plans/V03_PLATFORM_PLAN.md**](docs/plans/V03_PLATFORM_PLAN.md) | Дорожная карта и архитектура платформы v0.3 (`union`, `compress`, поиск, версии, `.cdbackup`) |
 
 ---
 
@@ -215,6 +271,35 @@ go test -bench=. -benchmem ./internal/provider/crypt ./internal/provider/compres
 make cross
 ```
 
+---
+
+## Поддержать проект
+
+**CloudDock полностью бесплатен и таким останется** — без подписок, без «Pro»-ограничений и без рекламы. Мы делаем бесплатные программы с открытым кодом для людей, а развитие проекта, новые провайдеры и поддержка обновлений живут за счёт **добровольных донатов сообщества** (так же, как и [Яндекс Бэкап](https://github.com/PXSYS13/yadisk_backup)):
+
+<p align="center">
+  <a href="https://dalink.to/davronsvv"><img src="https://img.shields.io/badge/Поддержать_на_DonationAlerts-карта,_СБП,_кошельки-ff375f?style=for-the-badge" alt="Поддержать на DonationAlerts"></a>
+</p>
+
+<p align="center">
+  <a href="https://dalink.to/davronsvv"><img src="internal/web/static/donate-qr.png" width="180" alt="QR-код: поддержать CloudDock через DonationAlerts"></a><br>
+  <sub>С телефона — наведите камеру на QR-код: откроется <a href="https://dalink.to/davronsvv">dalink.to/davronsvv</a></sub>
+</p>
+
+В сообщении к донату можно написать «CloudDock» — так видно, какая программа пригодилась. Имя и сообщение видны всем; если хотите остаться инкогнито — подпишитесь «Аноним».
+
+- **Нас поддерживают:** имена людей, поддержавших программы автора, отображаются в разделе **«Поддержать»** (`#/support`) прямо из встроенного локального файла — за списком программа в интернет не ходит.
+- **Уважительные уведомления без навязчивости:** внутри CloudDock нет всплывающих окон на старте или во время ошибок. Лишь изредка после **успешно завершённого бэкапа или очистки дубликатов** появляется аккуратное уведомление с кнопкой «Поддержать», которое можно навсегда отключить в один клик на вкладке «Поддержать». Программа никуда не отправляет информацию о том, нажимали ли вы на ссылки.
+- **Будем на связи:** новости релизов, тестирование и обсуждение — в Telegram-канале [**@davronsv**](https://t.me/davronsv) и на YouTube [**@davronsv**](https://www.youtube.com/@davronsv). Помочь можно и без денег: поставьте звезду репозиторию, пройдите [чек-лист тестировщика](docs/MANUAL_TEST.md) или расскажите друзьям.
+
+### Другие бесплатные программы автора
+
+- [**Яндекс Бэкап**](https://github.com/PXSYS13/yadisk_backup) — сохраняет весь Яндекс.Диск на компьютер и работает, даже когда Яндекс недоступен.
+- [**iCloud Бэкап**](https://github.com/PXSYS13/icloud_backup) — скачивает всю медиатеку iCloud Фото на компьютер.
+- [**Бэкап ВКонтакте**](https://github.com/PXSYS13/vk_backup) — сохраняет переписки с фото и голосовыми, альбомы, стену и музыку из официального архива ВК.
+
+---
+
 ## Лицензия
 
-[MIT](LICENSE).
+[MIT](LICENSE). Распространяется «как есть», без гарантий. Перед массовыми операциями всегда используйте режим предпросмотра (**Dry-Run**) и храните резервные копии критичных данных по правилу 3-2-1.

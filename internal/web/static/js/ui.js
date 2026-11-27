@@ -208,6 +208,22 @@ const ICONS = {
     ['path', { d: 'M3 12h18' }],
     ['path', { d: 'M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18' }],
   ],
+  heart: [
+    ['path', { d: 'M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z' }],
+  ],
+  send: [
+    ['path', { d: 'M22 2L11 13' }],
+    ['polygon', { points: '22 2 15 22 11 13 2 9 22 2' }],
+  ],
+  flag: [
+    ['path', { d: 'M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z' }],
+    ['line', { x1: '4', y1: '22', x2: '4', y2: '15' }],
+  ],
+  external: [
+    ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }],
+    ['polyline', { points: '15 3 21 3 21 9' }],
+    ['line', { x1: '10', y1: '14', x2: '21', y2: '3' }],
+  ],
 };
 
 export function icon(name, sizeClass = '') {
@@ -389,12 +405,64 @@ export function conflictPolicyLabel(policy) {
 
 export function jobTypeLabel(type) {
   const map = {
+    sync: 'Синхронизация',
+    index: 'Индексация хранилища',
+    diff_apply: 'Применение сравнения',
     pinned_sync: 'Синхронизация папки ПК',
     cloud_sync: 'Синхронизация хранилищ',
     archive_pull: 'Архивация облаков на ПК',
     fanout_replicate: 'Репликация 3-2-1 (Fan-Out)',
+    replicate: 'Репликация 3-2-1',
   };
-  return map[type] || type || 'Задание';
+  return map[String(type || '').toLowerCase()] || type || 'Задание';
+}
+
+export function endpointStatusLabel(ep) {
+  if (!ep) {
+    return 'Готово';
+  }
+  if (ep.last_error) {
+    return 'Ошибка';
+  }
+  const map = {
+    online: 'В сети',
+    ok: 'Подключено',
+    connected: 'Подключено',
+    ready: 'Готово',
+    degraded: 'Частично',
+    error: 'Ошибка',
+  };
+  const key = String(ep.status || '').toLowerCase();
+  return map[key] || ep.status || 'Готово';
+}
+
+export function translatePlanReason(reason) {
+  const raw = String(reason || '').trim();
+  if (!raw) {
+    return '';
+  }
+  const map = {
+    'created on local': 'новый файл на ПК',
+    'created on remote': 'новый файл в облаке',
+    'modified on local': 'изменён на ПК',
+    'modified on remote': 'изменён в облаке',
+    'deleted on local': 'удалён на ПК',
+    'deleted on remote': 'удалён в облаке',
+    'both modified': 'изменён с обеих сторон',
+    'local newer': 'локальная версия новее',
+    'remote newer': 'облачная версия новее',
+    'missing on remote': 'отсутствует в облаке',
+    'missing on local': 'отсутствует на ПК',
+    'directory created on local': 'новая папка на ПК',
+    'directory created on remote': 'новая папка в облаке',
+    'renamed on local': 'переименован на ПК',
+    'renamed on remote': 'переименован в облаке',
+    'extra on remote': 'лишний файл в облаке (зеркало)',
+    'extra on local': 'лишний файл на ПК (зеркало)',
+    'type mismatch': 'конфликт типов (файл / папка)',
+    'unchanged': 'без изменений',
+  };
+  return map[raw.toLowerCase()] || raw;
 }
 
 export function taskStateInfo(state) {
@@ -475,6 +543,101 @@ export function toast(message, tone = 'info', durationMs = 4500) {
         node.remove();
       }
     }, durationMs);
+  }
+}
+
+export function actionToast({ title = '', message = '', tone = 'ok', actions = [], durationMs = 11000 } = {}) {
+  const stack = document.getElementById('toast-stack');
+  if (!stack) {
+    return;
+  }
+  const toneClass = tone === 'ok' ? 'toast-ok' : tone === 'warn' ? 'toast-warn' : tone === 'danger' ? 'toast-danger' : '';
+  const dismiss = () => {
+    if (node.parentNode) {
+      node.remove();
+    }
+  };
+
+  const actionNodes = [];
+  for (const act of actions) {
+    if (!act || !act.label) {
+      continue;
+    }
+    if (act.href) {
+      actionNodes.push(
+        el(
+          'a',
+          {
+            href: act.href,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: act.className || 'btn btn-sm',
+            on: {
+              click: () => {
+                if (typeof act.handler === 'function') {
+                  act.handler();
+                }
+                dismiss();
+              },
+            },
+          },
+          act.iconName ? icon(act.iconName, 'cd-icon-sm') : null,
+          act.label,
+        ),
+      );
+    } else {
+      actionNodes.push(
+        el(
+          'button',
+          {
+            type: 'button',
+            className: act.className || 'btn btn-ghost btn-sm',
+            on: {
+              click: () => {
+                if (typeof act.handler === 'function') {
+                  act.handler();
+                }
+                if (act.closeOnClick !== false) {
+                  dismiss();
+                }
+              },
+            },
+          },
+          act.iconName ? icon(act.iconName, 'cd-icon-sm') : null,
+          act.label,
+        ),
+      );
+    }
+  }
+
+  const node = el(
+    'div',
+    { className: `toast toast-rich ${toneClass}`.trim(), role: 'status' },
+    el(
+      'div',
+      { className: 'toast-rich-body' },
+      el(
+        'div',
+        { className: 'toast-rich-head' },
+        title ? el('strong', { text: title }) : null,
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            ariaLabel: 'Закрыть уведомление',
+            on: { click: dismiss },
+          },
+          icon('x', 'cd-icon-sm'),
+        ),
+      ),
+      message ? el('div', { className: 'toast-rich-msg text-secondary', text: message }) : null,
+      actionNodes.length > 0 ? el('div', { className: 'toast-actions' }, ...actionNodes) : null,
+    ),
+  );
+  stack.appendChild(node);
+  if (durationMs > 0) {
+    window.setTimeout(dismiss, durationMs);
   }
 }
 
@@ -636,7 +799,7 @@ export function showSyncPlanModal({ title, planRes, onExecute, executeLabel = '�
               el('td', { className: 'cell-nowrap' }, badge(info.label, info.tone)),
               el('td', { className: 'cell-path', text: a.rel_path || '' }),
               el('td', { className: 'cell-nowrap tabular', text: formatBytes(a.size || 0) }),
-              el('td', { className: 'text-secondary', text: a.reason || '' }),
+              el('td', { className: 'text-secondary', text: translatePlanReason(a.reason) }),
             ),
           );
         }

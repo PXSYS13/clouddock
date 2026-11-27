@@ -1,0 +1,26 @@
+name: "Предложение функции или нового облака"
+description: "Предложить новый облачный провайдер, NAS-пресет или улучшение интерфейса"
+title: "[Идея] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Какую задачу это решает?"
+      placeholder: "Например: хочу подключить облако X или делать Y в один клик..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Как вы видите решение?"
+      placeholder: "Опишите желаемое поведение, ссылку на документацию API (если это новый провайдер) или сценарий в WebUI."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Как сейчас обходите эту задачу?"
+      placeholder: "Например: использую WebDAV / rclone / ручное копирование"

@@ -67,6 +67,10 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  clouddock versions list|restore|prune Manage .clouddock_versions snapshots on an endpoint")
 	_, _ = fmt.Fprintln(w, "  clouddock config export|import       Export or restore an encrypted .cdbackup configuration bundle")
 	_, _ = fmt.Fprintln(w, "  clouddock version                    Print CloudDock version")
+	_, _ = fmt.Fprintln(w, "")
+	_, _ = fmt.Fprintln(w, "Free & open source (MIT), zero telemetry, supported by voluntary donations:")
+	_, _ = fmt.Fprintln(w, "  GitHub:  https://github.com/PXSYS13/clouddock")
+	_, _ = fmt.Fprintln(w, "  Donate:  https://dalink.to/davronsvv | Telegram: https://t.me/davronsv")
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
@@ -210,5 +214,6 @@ func printBanner(w io.Writer, cfg config.Config, urlStr, listenAddr string, bwLi
 		_, _ = fmt.Fprintf(w, "  Bandwidth:   %d KiB/s\n", bwLimitKBps)
 	}
 	_, _ = fmt.Fprintf(w, "  Security:    %s | NetGuard: default-deny | Vault: AES-256-GCM | Telemetry: 0\n", modeStatus)
+	_, _ = fmt.Fprintln(w, "  Support:     Free & open source, funded by donations (https://dalink.to/davronsvv)")
 	_, _ = fmt.Fprintln(w, "Press Ctrl+C to stop.")
 }

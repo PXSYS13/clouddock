@@ -68,9 +68,12 @@ func TestHandlerServesStaticAssetsAndMIME(t *testing.T) {
 		wantPrefix string
 	}{
 		{"/favicon.svg", "image/svg+xml"},
+		{"/donate-qr.png", "image/png"},
+		{"/supporters.json", "application/json"},
 		{"/css/app.css", "text/css"},
 		{"/js/api.js", "text/javascript"},
 		{"/js/ui.js", "text/javascript"},
+		{"/js/support_nudge.js", "text/javascript"},
 		{"/js/app.js", "text/javascript"},
 		{"/js/views/dashboard.js", "text/javascript"},
 		{"/js/views/pinned.js", "text/javascript"},
@@ -80,6 +83,7 @@ func TestHandlerServesStaticAssetsAndMIME(t *testing.T) {
 		{"/js/views/diff.js", "text/javascript"},
 		{"/js/views/dedup.js", "text/javascript"},
 		{"/js/views/security.js", "text/javascript"},
+		{"/js/views/support.js", "text/javascript"},
 	}
 
 	for _, tc := range assets {
@@ -169,9 +173,25 @@ func TestStaticSecurityAndCSPAudit(t *testing.T) {
 		text := string(raw)
 		ext := strings.ToLower(filepath.Ext(rel))
 
-		// 1. ZERO external CDN / http(s) URLs (only W3C SVG XML namespace allowed in .svg and ui.js).
+		// 1. ZERO external CDN / resource URLs.
+		// Only W3C SVG XML namespace (.svg / ui.js) and explicitly vetted user-clicked
+		// author support links inside js/support_nudge.js are allowed (never fetched automatically).
+		allowedSupportLinks := map[string]bool{
+			"https://dalink.to/davronsvv":                                              true,
+			"https://t.me/davronsv":                                                    true,
+			"https://www.youtube.com/@davronsv":                                        true,
+			"https://github.com/PXSYS13/clouddock":                                     true,
+			"https://github.com/PXSYS13/clouddock/issues/new/choose":                   true,
+			"https://github.com/PXSYS13/clouddock/issues/new?template=test-report.yml": true,
+			"https://github.com/PXSYS13/yadisk_backup":                                 true,
+			"https://github.com/PXSYS13/icloud_backup":                                 true,
+			"https://github.com/PXSYS13/vk_backup":                                     true,
+		}
 		for _, match := range reHTTPURL.FindAllString(text, -1) {
 			if match == "http://www.w3.org/2000/svg" && (ext == ".svg" || rel == "js/ui.js") {
+				continue
+			}
+			if rel == "js/support_nudge.js" && allowedSupportLinks[match] {
 				continue
 			}
 			t.Errorf("%s: forbidden external http(s) URL found: %q", rel, match)

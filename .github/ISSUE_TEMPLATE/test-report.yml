@@ -1,0 +1,76 @@
+name: "Отчёт тестировщика"
+description: "Поделиться результатами проверки CloudDock: какие облака/NAS, режимы и экраны проверены, что сработало, а что мешало"
+title: "[Тест] "
+labels: ["testing", "feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за помощь в тестировании **CloudDock**!
+        Перед отправкой загляните в [чек-лист ручного тестирования](https://github.com/PXSYS13/clouddock/blob/main/docs/MANUAL_TEST.md).
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Операционная система и способ запуска"
+      options:
+        - "Windows 11 / 10 (бинарник / start.bat)"
+        - "macOS Apple Silicon (arm64)"
+        - "macOS Intel (amd64)"
+        - "Linux (x86_64 / arm64)"
+        - "Docker / NAS (Synology, QNAP, TrueNAS, Keenetic, Linux-сервер)"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "Версия CloudDock и браузер"
+      description: "Вывод команды clouddock version и название браузера"
+      placeholder: "v0.3.0 / Chrome 135 (или Edge / Firefox / Safari)"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checked_areas
+    attributes:
+      label: "Что успели проверить"
+      options:
+        - label: "Первый запуск, главный экран «Центр Бэкапов» и 4 быстрые операции"
+        - label: "Подключение облаков (Яндекс.Диск, Google Drive, OneDrive, Dropbox, MEGA, pCloud, Box, S3, B2, Swift и др.)"
+        - label: "Подключение личного NAS (SMB, SFTP TOFU, FTPS/FTP, WebDAV, Seafile)"
+        - label: "Выбор папок галочками с разных дисков (SugarSync-режим) и расписание"
+        - label: "3-2-1 репликация (Fan-Out) и скачивание архива на локальный диск"
+        - label: "Сравнение облаков (Diff) и очистка дубликатов (Dedup с minKeep >= 1)"
+        - label: "Единый поиск по облакам (#/search) и Менеджер версий (.clouddock_versions)"
+        - label: "Виртуальные бэкенды: E2EE crypt, Zstd compress, мульти-облачный union"
+        - label: "Безопасность и сеть (NetGuard, logs/network.log, лимит скорости, .cdbackup экспорт/импорт)"
+        - label: "UI/UX: светлая/тёмная тема, узкий экран, тексты, уведомления, экран «Поддержать»"
+
+  - type: textarea
+    id: providers
+    attributes:
+      label: "Какие именно облака и NAS проверяли?"
+      placeholder: "Например: Яндекс.Диск (OAuth2), Synology по SMB, MinIO S3 + поверх crypt"
+
+  - type: textarea
+    id: issues
+    attributes:
+      label: "Что сломалось, удивило или было непонятно?"
+      description: "Опишите по шагам, на каком экране или провайдере возникла проблема, и прикрепите скриншот, если удобно."
+    validations:
+      required: true
+
+  - type: textarea
+    id: ux_notes
+    attributes:
+      label: "Пожелания по интерфейсу, документации и функциям"
+      placeholder: "Какие кнопки, подсказки, провайдеры или сценарии стоит улучшить в первую очередь?"
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Проверка приватности перед публикацией"
+      options:
+        - label: "Я убедился, что не прикрепил пароли, OAuth-токены, ключи S3/SSH, файл data/vault.key или секретные URL"
+          required: true
