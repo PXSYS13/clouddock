@@ -51,7 +51,7 @@ jobs:
       - name: Test with coverage
         env:
           CGO_ENABLED: '0'
-        run: go test -count=1 -coverprofile=coverage.out ./...
+        run: go test -count=1 -coverprofile coverage.out ./...
 
       - name: Build static binary
         env:

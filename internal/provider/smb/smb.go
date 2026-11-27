@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/provider"
@@ -293,7 +293,7 @@ func (p *Provider) dialRealSMB(ctx context.Context) (*smbMount, error) {
 		},
 	}
 
-	sess, err := d.DialContext(ctx, conn)
+	sess, err := d.DialConn(ctx, conn, p.addr)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("smb session setup %s: %w", p.addr, err)

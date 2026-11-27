@@ -17,7 +17,7 @@
 Команды `rclone`, `restic`, `kopia` и `syncthing` используют единый профессиональный стек:
 - **Pure-Go (`CGO_ENABLED=0`) библиотеки без C-зависимостей:**
   - `modernc.org/sqlite` — встроенный SQLite без CGO
-  - `github.com/hirochachacha/go-smb2` — чистый Go клиент SMB2/SMB3 (Synology/QNAP/TrueNAS/Windows/Keenetic)
+  - `github.com/cloudsoda/go-smb2` — активно поддерживаемый чистый Go клиент SMB2/SMB3 с исправлением GO-2026-5051 (Synology/QNAP/TrueNAS/Windows/Keenetic)
   - `github.com/pkg/sftp` + `golang.org/x/crypto` — SSH/SFTP и Argon2id
   - `github.com/jlaffaye/ftp` — FTP/FTPS
   - `github.com/t3rm1n4l/go-mega` — MEGA.nz клиент с клиентским шифрованием (тот же пакет, что использует `rclone`)
