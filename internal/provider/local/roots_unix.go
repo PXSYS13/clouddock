@@ -5,6 +5,7 @@ package local
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -83,13 +84,20 @@ func volumeQuota(absPath string) (totalBytes, freeBytes int64, err error) {
 	if bsize <= 0 {
 		bsize = 4096
 	}
-	total := int64(st.Blocks) * bsize
-	free := int64(st.Bavail) * bsize
-	if total < 0 {
-		total = 0
-	}
-	if free < 0 {
-		free = 0
-	}
+	// #nosec G115 -- bsize is strictly positive (> 0) above.
+	unit := uint64(bsize)
+	total := safeMulBlocksInt64(st.Blocks, unit)
+	free := safeMulBlocksInt64(st.Bavail, unit)
 	return total, free, nil
+}
+
+func safeMulBlocksInt64(blocks, unit uint64) int64 {
+	if blocks == 0 || unit == 0 {
+		return 0
+	}
+	if blocks > uint64(math.MaxInt64)/unit {
+		return math.MaxInt64
+	}
+	// #nosec G115 -- product explicitly bounded to math.MaxInt64 above.
+	return int64(blocks * unit)
 }
