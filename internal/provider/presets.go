@@ -15,7 +15,7 @@ type Preset struct {
 	DocsHint      string              `json:"docs_hint,omitempty"`
 }
 
-// BuiltinPresets returns the curated catalog of 26 ready-to-use cloud and NAS presets.
+// BuiltinPresets returns the curated catalog of 44 ready-to-use cloud, NAS, and virtual presets.
 func BuiltinPresets() []Preset {
 	return []Preset{
 		// --- Личные облака ---
@@ -120,6 +120,35 @@ func BuiltinPresets() []Preset {
 			RequiredCreds: []string{"password"},
 			DocsHint:      "Укажите email и пароль приложения из настроек Koofr.",
 		},
+		{
+			ID:            "hidrive",
+			Name:          "IONOS / STRATO HiDrive",
+			Category:      "personal",
+			Kind:          domain.ProviderHiDrive,
+			Description:   "Европейское облако HiDrive (REST API v2.1, OAuth2 PKCE, квоты и SHA-1).",
+			DefaultConfig: map[string]string{"root_prefix": "users/me"},
+			RequiredCreds: []string{"access_token", "refresh_token"},
+			SupportsOAuth: true,
+		},
+		{
+			ID:            "opendrive",
+			Name:          "OpenDrive",
+			Category:      "personal",
+			Kind:          domain.ProviderOpenDrive,
+			Description:   "Облако OpenDrive (REST API v1, чанковая загрузка больших файлов и MD5).",
+			DefaultConfig: map[string]string{},
+			RequiredCreds: []string{"password"},
+			DocsHint:      "Укажите логин OpenDrive в config.username и пароль.",
+		},
+		{
+			ID:            "http-mirror",
+			Name:          "HTTP/HTTPS Каталог-зеркало (Read-Only)",
+			Category:      "personal",
+			Kind:          domain.ProviderHTTP,
+			Description:   "Чтение публичных HTML-индексов Apache/Nginx/Caddy (как rclone http) для 1-клик ArchivePull и FanOut.",
+			DefaultConfig: map[string]string{"url": "https://mirror.example.org/files/"},
+			RequiredCreds: []string{},
+		},
 
 		// --- Личный NAS и Self-Hosted ---
 		{
@@ -147,6 +176,24 @@ func BuiltinPresets() []Preset {
 			Kind:          domain.ProviderFTPS,
 			Description:   "Explicit/Implicit FTPS с TLS 1.2+ по умолчанию и защитой от PASV bounce.",
 			DefaultConfig: map[string]string{"port": "21", "tls_mode": "explicit", "allow_lan": "true"},
+			RequiredCreds: []string{"password"},
+		},
+		{
+			ID:            "hetzner-box-sftp",
+			Name:          "Hetzner Storage Box (SFTP, порт 23)",
+			Category:      "nas",
+			Kind:          domain.ProviderSFTP,
+			Description:   "Hetzner Storage Box по SFTP на порту 23 с обязательным TOFU-отпечатком.",
+			DefaultConfig: map[string]string{"host": "uXXXXXX.your-storagebox.de", "port": "23", "allow_lan": "false"},
+			RequiredCreds: []string{"password"},
+		},
+		{
+			ID:            "hetzner-box-smb",
+			Name:          "Hetzner Storage Box (SMB/CIFS)",
+			Category:      "nas",
+			Kind:          domain.ProviderSMB,
+			Description:   "Прямое подключение к Hetzner Storage Box по SMB3 (шара backup).",
+			DefaultConfig: map[string]string{"host": "uXXXXXX.your-storagebox.de", "port": "445", "share": "backup", "allow_lan": "false"},
 			RequiredCreds: []string{"password"},
 		},
 		{
@@ -215,12 +262,102 @@ func BuiltinPresets() []Preset {
 			RequiredCreds: []string{"access_key", "secret_key"},
 		},
 		{
+			ID:            "cloudru-s3",
+			Name:          "Cloud.ru Evolution S3",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Объектное хранилище Cloud.ru Evolution Object Storage.",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.cloud.ru", "region": "ru-central-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "beget-s3",
+			Name:          "Beget S3",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Объектное S3-хранилище Beget.",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.ru1.storage.beget.cloud", "region": "ru-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "regru-s3",
+			Name:          "Reg.ru Cloud S3",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "S3-совместимое объектное хранилище Reg.ru.",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.regru.cloud", "region": "ru-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
 			ID:            "cloudflare-r2",
 			Name:          "Cloudflare R2 (S3, 0 за трафик)",
 			Category:      "s3",
 			Kind:          domain.ProviderS3,
 			Description:   "Cloudflare R2 с бесплатным исходящим трафиком и 10 ГБ free tier.",
 			DefaultConfig: map[string]string{"endpoint_url": "https://<account_id>.r2.cloudflarestorage.com", "region": "auto", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "wasabi-s3",
+			Name:          "Wasabi Hot Cloud Storage (S3)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Wasabi S3 без платы за исходящий трафик (eu-central-1 / us-east-1).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.eu-central-1.wasabisys.com", "region": "eu-central-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "do-spaces",
+			Name:          "DigitalOcean Spaces (S3)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "DigitalOcean Spaces S3 (fra1 / ams3 / nyc3).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://fra1.digitaloceanspaces.com", "region": "fra1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "scaleway-s3",
+			Name:          "Scaleway Object Storage (S3)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Европейское S3-хранилище Scaleway (75 ГБ free tier, fr-par / nl-ams).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.fr-par.scw.cloud", "region": "fr-par", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "hetzner-s3",
+			Name:          "Hetzner Object Storage (S3)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "S3-хранилище Hetzner (fsn1 / nbg1 / hel1).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://fsn1.your-objectstorage.com", "region": "fsn1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "storj-s3",
+			Name:          "Storj DCS (S3, 25 ГБ бесплатно)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Децентрализованное шифрованное S3-облако Storj (gateway.storjshare.io).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://gateway.storjshare.io", "region": "us-east-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "oci-s3",
+			Name:          "Oracle Cloud OCI Object Storage (S3)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Oracle Cloud S3 Compatibility API (Always Free 20 ГБ).",
+			DefaultConfig: map[string]string{"endpoint_url": "https://<namespace>.compat.objectstorage.eu-frankfurt-1.oraclecloud.com", "region": "eu-frankfurt-1", "path_style": "true"},
+			RequiredCreds: []string{"access_key", "secret_key"},
+		},
+		{
+			ID:            "b2-s3",
+			Name:          "Backblaze B2 (S3-совместимый API)",
+			Category:      "s3",
+			Kind:          domain.ProviderS3,
+			Description:   "Подключение к Backblaze B2 через S3-совместимый шлюз.",
+			DefaultConfig: map[string]string{"endpoint_url": "https://s3.us-west-004.backblazeb2.com", "region": "us-west-004", "path_style": "true"},
 			RequiredCreds: []string{"access_key", "secret_key"},
 		},
 		{
@@ -259,8 +396,18 @@ func BuiltinPresets() []Preset {
 			DefaultConfig: map[string]string{},
 			RequiredCreds: []string{"access_token"},
 		},
+		{
+			ID:            "openstack-swift",
+			Name:          "OpenStack Swift (Selectel / OVH / OpenStack)",
+			Category:      "enterprise",
+			Kind:          domain.ProviderSwift,
+			Description:   "Нативный OpenStack Swift Object Storage (Keystone v3 или TempAuth v1, SLO, MD5).",
+			DefaultConfig: map[string]string{"auth_url": "https://auth.selcdn.ru/v1.0", "auth_version": "1"},
+			RequiredCreds: []string{"password"},
+			DocsHint:      "Для Selectel Swift укажите auth_version=1 и auth_url=https://auth.selcdn.ru/v1.0; для Keystone v3 укажите auth_version=3, domain, tenant.",
+		},
 
-		// --- Клиентское шифрование ---
+		// --- Клиентское шифрование, сжатие и виртуальные пулы ---
 		{
 			ID:            "crypt-vault",
 			Name:          "E2EE Шифрованный контейнер (Crypt)",
@@ -270,6 +417,26 @@ func BuiltinPresets() []Preset {
 			DefaultConfig: map[string]string{"filename_encryption": "standard"},
 			RequiredCreds: []string{"passphrase"},
 			DocsHint:      "Укажите ID базового хранилища (config.base_endpoint_id) и надёжную парольную фразу.",
+		},
+		{
+			ID:            "compress-zstd",
+			Name:          "Zstd Сжатие на лету (Compress)",
+			Category:      "security",
+			Kind:          domain.ProviderCompress,
+			Description:   "Прозрачное потоковое сжатие Zstd поверх любого облака/NAS (авто-пропуск .jpg/.mp4/.zip, экономия до 70% места).",
+			DefaultConfig: map[string]string{"level": "default"},
+			RequiredCreds: []string{},
+			DocsHint:      "Укажите ID базового хранилища (config.base_endpoint_id); можно комбинировать поверх crypt.",
+		},
+		{
+			ID:            "union-pool",
+			Name:          "Объединённый пул облаков (Union Pool)",
+			Category:      "security",
+			Kind:          domain.ProviderUnion,
+			Description:   "Склеивает 2..N облаков и NAS в один большой виртуальный диск (политики записи: mfs / first / round_robin / all).",
+			DefaultConfig: map[string]string{"create_policy": "mfs"},
+			RequiredCreds: []string{},
+			DocsHint:      "Укажите список ID хранилищ через запятую в config.upstream_ids (например: ep-1,ep-2,ep-3).",
 		},
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- Box REST API requires Content-MD5/SHA-1 digest; SHA-256 enforces CloudDock integrity
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -560,7 +560,7 @@ func (p *Provider) Put(ctx context.Context, relPath string, r io.Reader, size in
 	}
 
 	h := sha256.New()
-	h1 := sha1.New()
+	h1 := sha1.New() // #nosec G401 -- Box API native SHA-1 digest alongside SHA-256
 	var lastVR *verifyingReader
 	attempt := 0
 	resp, err := p.doWithAuth(ctx, p.ioClient, func() (*http.Request, error) {

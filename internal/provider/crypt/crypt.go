@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"sort"
 	"strings"
@@ -399,6 +400,11 @@ func (p *Provider) Open(ctx context.Context, relPath string, offset int64) (io.R
 			return nil, domain.Entry{}, hdrErr
 		}
 
+		const maxChunkIdx = uint64((math.MaxInt64 - HeaderSize) / ChunkEncSize)
+		if chunkIdx > maxChunkIdx {
+			return nil, domain.Entry{}, fmt.Errorf("%w: offset exceeds maximum encrypted file size", domain.ErrInvalidInput)
+		}
+		// #nosec G115 -- chunkIdx explicitly bounded by maxChunkIdx above.
 		encOffset := int64(HeaderSize) + int64(chunkIdx)*int64(ChunkEncSize)
 		bodyRC, _, bodyErr := p.base.Open(ctx, basePath, encOffset)
 		if bodyErr != nil {

@@ -1,6 +1,7 @@
 // View 3: Облака и NAS (#/storages)
-// Supports all 20 ProviderKinds, 26 curated presets gallery, OAuth2 PKCE flow,
-// SFTP TOFU host key probe, E2EE Crypt wrapper, and Remote File Browser.
+// Supports all 26 ProviderKinds, 44 curated presets gallery, OAuth2 PKCE flow,
+// SFTP TOFU host key probe, Union Pool, Zstd Compress, E2EE Crypt wrapper,
+// Version Manager (.clouddock_versions), and Remote File Browser.
 
 import { api } from '../api.js';
 import {
@@ -22,6 +23,29 @@ import {
 
 function schemeUrl(scheme, hostAndPath) {
   return `${scheme}://${hostAndPath}`;
+}
+
+function isValidHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+function swiftBadgeLabel(cfg) {
+  const raw = String(cfg?.auth_version || '').trim().toLowerCase();
+  if (raw === 'token' || raw === 'static') {
+    return 'Swift Pre-Auth';
+  }
+  if (raw === '3' || raw === 'v3' || raw === '3.0' || raw === 'keystone' || raw === 'keystone3') {
+    return 'Swift v3';
+  }
+  if (raw === '' && !String(cfg?.auth_url || '').trim() && String(cfg?.storage_url || '').trim()) {
+    return 'Swift Pre-Auth';
+  }
+  return 'Swift v1';
 }
 
 function generateRandomHex(byteLen) {
@@ -50,6 +74,12 @@ const PROVIDER_KINDS = [
   { value: 'gcs', label: 'Google Cloud Storage (GCS)' },
   { value: 'seafile', label: 'Seafile (Self-Hosted NAS API v2.1)' },
   { value: 'koofr', label: 'Koofr (REST API v2)' },
+  { value: 'swift', label: 'OpenStack Swift (Selectel / OVH / Rackspace)' },
+  { value: 'hidrive', label: 'STRATO HiDrive (REST API)' },
+  { value: 'opendrive', label: 'OpenDrive (Cloud Storage)' },
+  { value: 'http', label: 'HTTP / HTTPS Зеркало (только чтение)' },
+  { value: 'union', label: 'Мульти-облачный пул (Union Pool)' },
+  { value: 'compress', label: 'Zstd-сжатие на лету (Compress Container)' },
   { value: 'crypt', label: 'E2EE Шифрованный контейнер (Crypt AES-256-GCM)' },
 ];
 
@@ -59,7 +89,7 @@ const PRESET_CATEGORIES = [
   { id: 'nas', label: 'Личный NAS' },
   { id: 's3', label: 'S3-облака' },
   { id: 'enterprise', label: 'Корпоративные' },
-  { id: 'security', label: 'E2EE Шифрование' },
+  { id: 'security', label: 'E2EE, сжатие и пулы' },
 ];
 
 function providerIcon(kind) {
@@ -68,6 +98,15 @@ function providerIcon(kind) {
   }
   if (kind === 'crypt') {
     return 'lock';
+  }
+  if (kind === 'union') {
+    return 'layers';
+  }
+  if (kind === 'compress') {
+    return 'archive';
+  }
+  if (kind === 'http') {
+    return 'globe';
   }
   if (kind === 'smb' || kind === 'sftp' || kind === 'ftp' || kind === 'ftps' || kind === 'seafile') {
     return 'server';
@@ -93,6 +132,36 @@ function formatEndpointSummary(ep, allEndpoints) {
     const baseEp = allEndpoints.find((item) => item.id === cfg.base_endpoint_id);
     const baseName = baseEp ? baseEp.name : cfg.base_endpoint_id || 'не выбрано';
     return `Шифрование поверх: ${baseName}${cfg.root_prefix ? ` (${cfg.root_prefix})` : ''}`;
+  }
+  if (ep.kind === 'compress') {
+    const baseEp = allEndpoints.find((item) => item.id === cfg.base_endpoint_id);
+    const baseName = baseEp ? baseEp.name : cfg.base_endpoint_id || 'не выбрано';
+    return `Zstd (${cfg.level || 'default'}) поверх: ${baseName}${cfg.root_prefix ? ` (${cfg.root_prefix})` : ''}`;
+  }
+  if (ep.kind === 'union') {
+    const ids = String(cfg.upstream_ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const names = ids.map((id) => {
+      const found = allEndpoints.find((item) => item.id === id);
+      return found ? found.name : id;
+    });
+    const policy = cfg.create_policy || 'mfs';
+    return `Пул (${policy}): ${names.length > 0 ? names.join(' + ') : 'не выбраны'}`;
+  }
+  if (ep.kind === 'swift') {
+    const parts = [cfg.container, cfg.region, cfg.auth_url || cfg.storage_url].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : '—';
+  }
+  if (ep.kind === 'hidrive') {
+    return `HiDrive${cfg.root_prefix ? ` · /${cfg.root_prefix}` : ''}`;
+  }
+  if (ep.kind === 'opendrive') {
+    return `${cfg.username || 'OpenDrive'}${cfg.root_prefix ? ` · /${cfg.root_prefix}` : ''}`;
+  }
+  if (ep.kind === 'http') {
+    return `${cfg.url || '—'}${cfg.root_prefix ? ` · /${cfg.root_prefix}` : ''}`;
   }
   if (ep.kind === 'azureblob') {
     const pair = [cfg.account_name, cfg.container].filter(Boolean).join('/');
@@ -265,7 +334,7 @@ export function renderStorages(root, app) {
 
   function renderPresetsCatalog() {
     clear(presetsHost);
-    const totalCount = presets.length || 26;
+    const totalCount = presets.length || 44;
 
     const toggleBtn = el(
       'button',
@@ -335,7 +404,13 @@ export function renderStorages(root, app) {
         ? badge('OAuth2', 'cyan')
         : preset.kind === 'crypt'
           ? badge('E2EE', 'cyan')
-          : badge(String(preset.kind || '').toUpperCase());
+          : preset.kind === 'compress'
+            ? badge('Zstd', 'cyan')
+            : preset.kind === 'union'
+              ? badge('Union', 'cyan')
+              : preset.kind === 'http'
+                ? badge('Read-Only', 'warn')
+                : badge(String(preset.kind || '').toUpperCase());
 
       gallery.appendChild(
         el(
@@ -485,6 +560,20 @@ export function renderStorages(root, app) {
       'Обзор файлов',
     );
 
+    const versionsBtn =
+      ep.kind !== 'http'
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-sm',
+              on: { click: () => openVersionsModal(ep) },
+            },
+            icon('history', 'cd-icon-sm'),
+            'Версии',
+          )
+        : null;
+
     const editBtn = el(
       'button',
       {
@@ -531,6 +620,12 @@ export function renderStorages(root, app) {
       { className: 'tags-row' },
       ep.has_credentials ? badge('Пароль/токен сохранён', 'ok') : null,
       ep.kind === 'crypt' ? badge('E2EE AES-256-GCM', 'cyan') : null,
+      ep.kind === 'compress' ? badge(`Zstd · ${cfg.level || 'default'}`, 'cyan') : null,
+      ep.kind === 'union' ? badge(`Union Pool · ${cfg.create_policy || 'mfs'}`, 'cyan') : null,
+      ep.kind === 'http' ? badge('Только чтение', 'warn') : null,
+      ep.kind === 'swift' ? badge(swiftBadgeLabel(cfg), 'cyan') : null,
+      ep.kind === 'hidrive' ? badge('HiDrive REST v2.1', 'cyan') : null,
+      ep.kind === 'opendrive' ? badge('OpenDrive API', 'cyan') : null,
       ep.kind === 'smb' ? badge('SMB2/SMB3', 'cyan') : null,
       ep.kind === 'ftp' ? badge('Открытый FTP', 'warn') : null,
       ep.kind === 'sftp' && cfg.host_key_fingerprint ? badge('TOFU-отпечаток закреплён', 'cyan') : null,
@@ -569,7 +664,7 @@ export function renderStorages(root, app) {
         ),
       ),
       ep.last_error ? el('div', { className: 'alert alert-danger' }, icon('alert', 'cd-icon-sm'), el('span', { text: ep.last_error })) : null,
-      el('div', { className: 'btn-row' }, testBtn, indexBtn, browseBtn, editBtn, delBtn),
+      el('div', { className: 'btn-row' }, testBtn, indexBtn, browseBtn, versionsBtn, editBtn, delBtn),
     );
   }
 
@@ -675,6 +770,408 @@ export function renderStorages(root, app) {
       wide: true,
     });
     loadDir('');
+  }
+
+  function openVersionsModal(ep, initialState = {}) {
+    let lastPruneResult = initialState.pruneResult || null;
+    let modalOpen = true;
+    let loadSeq = 0;
+
+    const prefixInput = el('input', {
+      className: 'input mono',
+      type: 'text',
+      value: String(initialState.prefix || ''),
+      placeholder: 'Корень (пусто) или префикс папки, напр. Docs',
+    });
+    const keepLastIn = el('input', {
+      className: 'input mono',
+      type: 'number',
+      min: '0',
+      step: '1',
+      value: String(initialState.keepLast ?? 5),
+    });
+    const keepDaysIn = el('input', {
+      className: 'input mono',
+      type: 'number',
+      min: '0',
+      step: '1',
+      value: String(initialState.keepDays ?? 30),
+    });
+
+    const pruneResultHost = el('div', { className: 'stack-sm' });
+    const groupsHost = el('div', { className: 'stack' });
+
+    function currentPrefix() {
+      return prefixInput.value.trim();
+    }
+
+    function readRetentionPolicy() {
+      const keepLast = Math.floor(Number(keepLastIn.value));
+      const keepDays = Math.floor(Number(keepDaysIn.value));
+      if (!Number.isFinite(keepLast) || keepLast < 0 || !Number.isFinite(keepDays) || keepDays < 0) {
+        toast('Значения keep_last и keep_days должны быть неотрицательными числами', 'warn');
+        return null;
+      }
+      if (keepLast === 0 && keepDays === 0) {
+        toast('Укажите хотя бы одно положительное значение (keep_last или keep_days) для защиты от полного удаления', 'warn');
+        return null;
+      }
+      return { keepLast, keepDays };
+    }
+
+    function currentState() {
+      return {
+        prefix: currentPrefix(),
+        keepLast: Math.max(0, Math.floor(Number(keepLastIn.value) || 0)),
+        keepDays: Math.max(0, Math.floor(Number(keepDaysIn.value) || 0)),
+        pruneResult: lastPruneResult,
+      };
+    }
+
+    prefixInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        loadVersions();
+      }
+    });
+
+    const openPrefixBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-sm',
+        on: { click: () => loadVersions() },
+      },
+      icon('folder', 'cd-icon-sm'),
+      'Открыть',
+    );
+
+    function renderPruneBanner(res) {
+      clear(pruneResultHost);
+      if (!res) {
+        return;
+      }
+      const isDry = Boolean(res.dry_run);
+      const delLabel = isDry ? 'К удалению' : 'Удалено';
+      const freedLabel = isDry ? 'Освободится' : 'Освобождено';
+      const summaryText =
+        `Проверено: ${res.inspected || 0} · Сохранено: ${res.kept || 0} · ` +
+        `${delLabel}: ${res.deleted || 0} · ${freedLabel}: ${formatBytes(res.freed_bytes || 0)}`;
+      const hasErrors = Array.isArray(res.errors) && res.errors.length > 0;
+      const alertCls = hasErrors ? 'alert alert-warn' : isDry ? 'alert alert-cyan' : 'alert alert-ok';
+
+      pruneResultHost.appendChild(
+        el(
+          'div',
+          { className: alertCls },
+          icon(hasErrors ? 'alert' : isDry ? 'eye' : 'check', 'cd-icon-sm'),
+          el(
+            'div',
+            { className: 'stack-sm' },
+            el('strong', { text: isDry ? 'Результат проверки очистки (Dry-Run)' : 'Очистка старых версий завершена' }),
+            el('span', { text: summaryText }),
+            hasErrors ? el('span', { className: 'text-danger', text: `Ошибок: ${res.errors.length} (${res.errors[0]})` }) : null,
+          ),
+        ),
+      );
+    }
+
+    const dryRunBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-cyan btn-sm',
+        on: {
+          click: async () => {
+            const policy = readRetentionPolicy();
+            if (!policy) {
+              return;
+            }
+            const prefix = currentPrefix();
+            dryRunBtn.disabled = true;
+            try {
+              const res = await api.pruneEndpointVersions(ep.id, {
+                prefix,
+                keep_last: policy.keepLast,
+                keep_days: policy.keepDays,
+                dry_run: true,
+              });
+              if (destroyed || !modalOpen) {
+                return;
+              }
+              lastPruneResult = res;
+              renderPruneBanner(res);
+            } catch (err) {
+              if (!destroyed) {
+                toast(err.message || 'Ошибка проверки очистки версий', 'danger', 6000);
+              }
+            } finally {
+              dryRunBtn.disabled = false;
+            }
+          },
+        },
+      },
+      icon('eye', 'cd-icon-sm'),
+      'Проверить очистку (Dry-Run)',
+    );
+
+    const pruneBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-danger-soft btn-sm',
+        on: {
+          click: async () => {
+            const policy = readRetentionPolicy();
+            if (!policy) {
+              return;
+            }
+            const prefix = currentPrefix();
+            const scopeNote = prefix ? ` (префикс «${prefix}»)` : '';
+            const ok = await confirmModal({
+              title: `Очистить старые версии в «${ep.name}»?`,
+              message: `Будут удалены архивные копии в .clouddock_versions${scopeNote}, не попадающие под политику хранения (keep_last=${policy.keepLast}, keep_days=${policy.keepDays}).`,
+              details: 'Актуальные файлы вне папки .clouddock_versions не затрагиваются.',
+              confirmText: 'Очистить старые версии',
+              confirmTone: 'danger',
+            });
+            if (!ok) {
+              if (destroyed) {
+                return;
+              }
+              openVersionsModal(ep, { prefix, keepLast: policy.keepLast, keepDays: policy.keepDays, pruneResult: lastPruneResult });
+              return;
+            }
+            if (destroyed) {
+              return;
+            }
+
+            let loadingActive = true;
+            openModal({
+              title: `Версии файлов: ${ep.name}`,
+              body: loadingState('Очистка старых версий…'),
+              footer: [],
+              wide: true,
+              onClose: () => {
+                loadingActive = false;
+              },
+            });
+
+            try {
+              const res = await api.pruneEndpointVersions(ep.id, {
+                prefix,
+                keep_last: policy.keepLast,
+                keep_days: policy.keepDays,
+                dry_run: false,
+              });
+              toast(`Удалено старых версий: ${res.deleted || 0} (освобождено ${formatBytes(res.freed_bytes || 0)})`, 'ok', 6000);
+              if (destroyed || !loadingActive) {
+                return;
+              }
+              openVersionsModal(ep, { prefix, keepLast: policy.keepLast, keepDays: policy.keepDays, pruneResult: res });
+            } catch (err) {
+              toast(err.message || 'Ошибка очистки версий', 'danger', 6000);
+              if (destroyed || !loadingActive) {
+                return;
+              }
+              openVersionsModal(ep, { prefix, keepLast: policy.keepLast, keepDays: policy.keepDays, pruneResult: lastPruneResult });
+            }
+          },
+        },
+      },
+      icon('trash', 'cd-icon-sm'),
+      'Очистить старые версии',
+    );
+
+    const retentionCard = el(
+      'div',
+      { className: 'pinned-card' },
+      el(
+        'div',
+        { className: 'form-grid' },
+        el(
+          'div',
+          { className: 'form-field form-field-full' },
+          el('label', { className: 'form-label', text: 'Префикс папки (prefix)' }),
+          el('div', { className: 'input-inline' }, prefixInput, openPrefixBtn),
+        ),
+        el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Хранить последних версий (keep_last)' }), keepLastIn),
+        el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Хранить за последние дни (keep_days)' }), keepDaysIn),
+      ),
+      el('div', { className: 'btn-row' }, dryRunBtn, pruneBtn),
+    );
+
+    async function loadVersions() {
+      const seq = ++loadSeq;
+      const prefix = currentPrefix();
+      clear(groupsHost);
+      groupsHost.appendChild(loadingState('Сканирование .clouddock_versions…'));
+      try {
+        const groups = await api.listEndpointVersions(ep.id, prefix);
+        if (destroyed || !modalOpen || seq !== loadSeq) {
+          return;
+        }
+        clear(groupsHost);
+
+        if (groups.length === 0) {
+          groupsHost.appendChild(
+            emptyState(
+              'history',
+              'Сохранённых версий файлов нет',
+              prefix
+                ? `В префиксе «${prefix}» архивных копий .clouddock_versions не найдено.`
+                : 'Включите «Сохранять старые версии файлов (.clouddock_versions)» в разделе «Безопасность и сеть», чтобы архивировать файлы перед перезаписью.',
+            ),
+          );
+          return;
+        }
+
+        for (const group of groups) {
+          const versionsList = Array.isArray(group.versions) ? group.versions : [];
+          const tbody = el('tbody');
+
+          for (const v of versionsList) {
+            const restoreBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-primary btn-sm',
+                on: {
+                  click: async () => {
+                    const snapshotState = currentState();
+                    const restorePrefix = prefix;
+                    const origPath = v.original_path || group.original_path || '';
+                    const ok = await confirmModal({
+                      title: 'Восстановить версию файла?',
+                      message: `Восстановить «${origPath}» из снимка ${v.stamp || formatDateTime(v.timestamp)}?`,
+                      details: 'Текущая версия файла на хранилище будет предварительно сохранена в .clouddock_versions (preserve_current).',
+                      confirmText: 'Восстановить',
+                      confirmTone: 'primary',
+                    });
+                    if (!ok) {
+                      if (destroyed) {
+                        return;
+                      }
+                      openVersionsModal(ep, snapshotState);
+                      return;
+                    }
+                    if (destroyed) {
+                      return;
+                    }
+
+                    let loadingActive = true;
+                    openModal({
+                      title: `Версии файлов: ${ep.name}`,
+                      body: loadingState(`Восстановление «${origPath}»…`),
+                      footer: [],
+                      wide: true,
+                      onClose: () => {
+                        loadingActive = false;
+                      },
+                    });
+
+                    try {
+                      await api.restoreEndpointVersion(ep.id, {
+                        prefix: restorePrefix,
+                        version_path: v.version_path,
+                        preserve_current: true,
+                      });
+                      toast(`Версия файла восстановлена: ${origPath}`, 'ok', 6000);
+                      if (destroyed || !loadingActive) {
+                        return;
+                      }
+                      openVersionsModal(ep, {
+                        prefix: restorePrefix,
+                        keepLast: snapshotState.keepLast,
+                        keepDays: snapshotState.keepDays,
+                        pruneResult: null,
+                      });
+                    } catch (err) {
+                      toast(err.message || 'Не удалось восстановить версию файла', 'danger', 6000);
+                      if (destroyed || !loadingActive) {
+                        return;
+                      }
+                      openVersionsModal(ep, snapshotState);
+                    }
+                  },
+                },
+              },
+              icon('history', 'cd-icon-sm'),
+              'Восстановить',
+            );
+
+            tbody.appendChild(
+              el(
+                'tr',
+                {},
+                el('td', { className: 'tabular cell-nowrap', text: formatDateTime(v.timestamp || v.mod_time) }),
+                el('td', { className: 'mono cell-nowrap', text: v.stamp || '—' }),
+                el('td', { className: 'tabular cell-nowrap', text: formatBytes(v.size) }),
+                el('td', { className: 'cell-nowrap' }, restoreBtn),
+              ),
+            );
+          }
+
+          groupsHost.appendChild(
+            el(
+              'div',
+              { className: 'dedup-group' },
+              el(
+                'div',
+                { className: 'dedup-group-head' },
+                el('div', { className: 'btn-row' }, icon('file', 'cd-icon-sm'), el('span', { className: 'cell-path', text: group.original_path || '' })),
+                badge(`Снимков: ${versionsList.length}`, 'cyan'),
+              ),
+              el(
+                'div',
+                { className: 'table-wrap' },
+                el(
+                  'table',
+                  { className: 'cd-table' },
+                  el(
+                    'thead',
+                    {},
+                    el(
+                      'tr',
+                      {},
+                      el('th', { text: 'Дата снимка' }),
+                      el('th', { text: 'Метка (stamp)' }),
+                      el('th', { text: 'Размер' }),
+                      el('th', { text: 'Действия' }),
+                    ),
+                  ),
+                  tbody,
+                ),
+              ),
+            ),
+          );
+        }
+      } catch (err) {
+        if (destroyed || !modalOpen || seq !== loadSeq) {
+          return;
+        }
+        clear(groupsHost);
+        groupsHost.appendChild(
+          el('div', { className: 'alert alert-danger' }, icon('alert'), el('span', { text: err.message || 'Ошибка загрузки версий' })),
+        );
+      }
+    }
+
+    renderPruneBanner(lastPruneResult);
+
+    openModal({
+      title: `Версии файлов (.clouddock_versions): ${ep.name}`,
+      body: [retentionCard, pruneResultHost, groupsHost],
+      footer: [
+        el('button', { type: 'button', className: 'btn', on: { click: () => loadVersions() } }, icon('refresh', 'cd-icon-sm'), 'Обновить список'),
+        el('button', { type: 'button', className: 'btn', text: 'Закрыть', on: { click: closeModal } }),
+      ],
+      wide: true,
+      onClose: () => {
+        modalOpen = false;
+      },
+    });
+    loadVersions();
   }
 
   function openEndpointModal(existing, opts = {}) {
@@ -1851,8 +2348,613 @@ export function renderStorages(root, app) {
         return;
       }
 
+      if (kind === 'swift') {
+        const rawVer = String(cfgInit.auth_version || '').trim().toLowerCase();
+        let initVer;
+        if (rawVer === '1' || rawVer === 'v1' || rawVer === '1.0' || rawVer === 'tempauth') {
+          initVer = '1';
+        } else if (rawVer === 'token' || rawVer === 'static') {
+          initVer = 'token';
+        } else if (rawVer === '3' || rawVer === 'v3' || rawVer === '3.0' || rawVer === 'keystone' || rawVer === 'keystone3') {
+          initVer = '3';
+        } else if (isEdit) {
+          initVer = !String(cfgInit.auth_url || '').trim() && String(cfgInit.storage_url || '').trim() ? 'token' : '1';
+        } else {
+          initVer = '3';
+        }
+
+        const authUrlIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.auth_url || '',
+          placeholder: schemeUrl('https', 'auth.selcdn.ru/v1.0'),
+        });
+        const authVerSelect = el('select', { className: 'select' });
+        authVerSelect.appendChild(el('option', { value: '3', text: 'Keystone v3 (OpenStack / OVH / Selectel v3)' }));
+        authVerSelect.appendChild(el('option', { value: '1', text: 'TempAuth v1 (Selectel / Swift v1.0)' }));
+        authVerSelect.appendChild(el('option', { value: 'token', text: 'Pre-Auth токен (Storage URL + Access Token)' }));
+        authVerSelect.value = initVer;
+
+        const userIn = el('input', { className: 'input', type: 'text', value: cfgInit.username || '', placeholder: 'Логин / User ID' });
+        const passIn = el('input', { className: 'input', type: 'password', placeholder: secretPlaceholder('Пароль / API-ключ Swift') });
+        const tenantIn = el('input', { className: 'input', type: 'text', value: cfgInit.tenant || cfgInit.project || '', placeholder: 'Проект / Tenant (для Keystone v3)' });
+        const domainIn = el('input', { className: 'input', type: 'text', value: cfgInit.domain || '', placeholder: 'Default (домен Keystone v3)' });
+        const regionIn = el('input', { className: 'input mono', type: 'text', value: cfgInit.region || '', placeholder: 'Например: ru-1 или RegionOne' });
+        const containerIn = el('input', { className: 'input mono', type: 'text', value: cfgInit.container || '', placeholder: 'Имя контейнера (обязательно)' });
+        const rootIn = el('input', { className: 'input mono', type: 'text', value: cfgInit.root_prefix || '', placeholder: 'Опционально: clouddock' });
+        const storageUrlIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.storage_url || '',
+          placeholder: `Опционально: ${schemeUrl('https', 'swift.example.org/v1/AUTH_id')}`,
+        });
+        const tokenIn = el('input', {
+          className: 'input mono',
+          type: 'password',
+          placeholder: secretPlaceholder('Опционально: X-Auth-Token (для режима Pre-Auth)'),
+        });
+
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Auth URL (Keystone / TempAuth)' }), authUrlIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Версия авторизации (auth_version)' }), authVerSelect),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Контейнер (container)' }), containerIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Пользователь (username)' }), userIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Пароль / ключ (password)' }), passIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Проект / Tenant (tenant)' }), tenantIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Домен Keystone (domain)' }), domainIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Регион (region)' }), regionIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Префикс (root_prefix)' }), rootIn),
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Storage URL (опционально / обязательно для Pre-Auth)' }), storageUrlIn),
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Pre-Auth токен (access_token — опционально)' }), tokenIn),
+          ),
+        );
+
+        fieldGetters = () => {
+          const container = containerIn.value.trim();
+          const authVer = authVerSelect.value;
+          const authUrl = authUrlIn.value.trim();
+          const storageUrl = storageUrlIn.value.trim();
+          const username = userIn.value.trim();
+          if (!container) {
+            toast('Укажите имя контейнера OpenStack Swift', 'warn');
+            return { valid: false };
+          }
+          if (authVer === 'token') {
+            if (!storageUrl) {
+              toast('Для режима Pre-Auth токена укажите Storage URL', 'warn');
+              return { valid: false };
+            }
+            if (!isValidHttpUrl(storageUrl)) {
+              toast('Укажите корректный HTTP/HTTPS адрес в поле Storage URL', 'warn');
+              return { valid: false };
+            }
+            if (authUrl && !isValidHttpUrl(authUrl)) {
+              toast('Укажите корректный HTTP/HTTPS адрес в поле Auth URL', 'warn');
+              return { valid: false };
+            }
+          } else {
+            if (!authUrl) {
+              toast('Укажите Auth URL сервера OpenStack Swift', 'warn');
+              return { valid: false };
+            }
+            if (!isValidHttpUrl(authUrl)) {
+              toast('Укажите корректный HTTP/HTTPS адрес в поле Auth URL', 'warn');
+              return { valid: false };
+            }
+            if (storageUrl && !isValidHttpUrl(storageUrl)) {
+              toast('Укажите корректный HTTP/HTTPS адрес в поле Storage URL', 'warn');
+              return { valid: false };
+            }
+            if (!username) {
+              toast('Укажите имя пользователя (username) для авторизации OpenStack Swift', 'warn');
+              return { valid: false };
+            }
+          }
+          const creds = {};
+          if (passIn.value) {
+            creds.password = passIn.value;
+          }
+          if (tokenIn.value.trim()) {
+            creds.access_token = tokenIn.value.trim();
+          }
+          const cfgOut = {
+            auth_url: authUrl,
+            auth_version: authVer,
+            username,
+            tenant: tenantIn.value.trim(),
+            domain: domainIn.value.trim(),
+            region: regionIn.value.trim(),
+            container,
+            root_prefix: rootIn.value.trim(),
+            storage_url: storageUrl,
+          };
+          if (cfgInit.allow_lan) {
+            cfgOut.allow_lan = cfgInit.allow_lan;
+          }
+          return { valid: true, config: cfgOut, credentials: creds };
+        };
+        return;
+      }
+
+      if (kind === 'hidrive') {
+        const rootIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.root_prefix || '',
+          placeholder: 'users/me',
+        });
+        const clientIdIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.client_id || '',
+          placeholder: 'HiDrive OAuth2 Client ID',
+        });
+        const secretIn = el('input', {
+          className: 'input mono',
+          type: 'password',
+          placeholder: secretPlaceholder('Client Secret (опционально)'),
+        });
+        const accessIn = el('input', {
+          className: 'input mono',
+          type: 'password',
+          placeholder: secretPlaceholder('Access Token HiDrive'),
+        });
+        const refreshIn = el('input', {
+          className: 'input mono',
+          type: 'password',
+          placeholder: secretPlaceholder('Refresh Token (опционально)'),
+        });
+
+        dynamicHost.appendChild(
+          buildOAuthPanel({
+            kind: 'hidrive',
+            getClientId: () => clientIdIn.value,
+            getClientSecret: () => secretIn.value,
+          }),
+        );
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Корневой путь (root_prefix)' }), rootIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Client ID' }), clientIdIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Client Secret (опционально)' }), secretIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Access Token' }), accessIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Refresh Token' }), refreshIn),
+          ),
+        );
+
+        fieldGetters = () => {
+          const creds = {};
+          if (accessIn.value.trim()) {
+            creds.access_token = accessIn.value.trim();
+          }
+          if (refreshIn.value.trim()) {
+            creds.refresh_token = refreshIn.value.trim();
+          }
+          if (secretIn.value.trim()) {
+            creds.client_secret = secretIn.value.trim();
+          }
+          return {
+            valid: true,
+            config: {
+              client_id: clientIdIn.value.trim(),
+              root_prefix: rootIn.value.trim(),
+            },
+            credentials: creds,
+          };
+        };
+        return;
+      }
+
+      if (kind === 'opendrive') {
+        const userIn = el('input', {
+          className: 'input',
+          type: 'text',
+          value: cfgInit.username || '',
+          placeholder: 'Логин / email OpenDrive',
+        });
+        const passIn = el('input', {
+          className: 'input',
+          type: 'password',
+          placeholder: secretPlaceholder('Пароль OpenDrive'),
+        });
+        const rootIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.root_prefix || '',
+          placeholder: 'Опционально: CloudDock',
+        });
+
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Логин OpenDrive (username)' }), userIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Пароль (password)' }), passIn),
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Подпапка (root_prefix)' }), rootIn),
+          ),
+        );
+
+        fieldGetters = () => {
+          if (!userIn.value.trim()) {
+            toast('Укажите логин OpenDrive', 'warn');
+            return { valid: false };
+          }
+          if (!isEdit && !passIn.value) {
+            toast('Укажите пароль OpenDrive', 'warn');
+            return { valid: false };
+          }
+          const creds = {};
+          if (passIn.value) {
+            creds.password = passIn.value;
+          }
+          const cfgOut = {
+            username: userIn.value.trim(),
+            root_prefix: rootIn.value.trim(),
+          };
+          if (cfgInit.api_base_url) {
+            cfgOut.api_base_url = cfgInit.api_base_url;
+          }
+          if (cfgInit.root_folder_id) {
+            cfgOut.root_folder_id = cfgInit.root_folder_id;
+          }
+          return { valid: true, config: cfgOut, credentials: creds };
+        };
+        return;
+      }
+
+      if (kind === 'http') {
+        const urlIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.url || '',
+          placeholder: schemeUrl('https', 'mirror.example.org/files/'),
+        });
+        const userIn = el('input', {
+          className: 'input',
+          type: 'text',
+          value: cfgInit.username || '',
+          placeholder: 'Опционально (HTTP Basic Auth)',
+        });
+        const passIn = el('input', {
+          className: 'input',
+          type: 'password',
+          placeholder: secretPlaceholder('Пароль Basic Auth (опционально)'),
+        });
+        const rootIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.root_prefix || '',
+          placeholder: 'Опционально: releases/',
+        });
+        const allowLanCb = el('input', {
+          type: 'checkbox',
+          checked: cfgInit.allow_lan === 'true',
+        });
+
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'alert alert-cyan' },
+            icon('globe', 'cd-icon-sm'),
+            el('span', {
+              text: 'Зеркало только для чтения (Read-Only): провайдер индексирует HTML-каталоги Apache / Nginx / Caddy и подходит как источник для 1-клик ArchivePull и Fan-Out.',
+            }),
+          ),
+        );
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'URL каталога-зеркала (url)' }), urlIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Пользователь (опционально)' }), userIn),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Пароль (опционально)' }), passIn),
+            el('div', { className: 'form-field form-field-full' }, el('label', { className: 'form-label', text: 'Подкаталог (root_prefix)' }), rootIn),
+          ),
+        );
+        dynamicHost.appendChild(
+          el('label', { className: 'checkbox-row' }, allowLanCb, el('span', { text: 'Разрешить частные LAN IP (allow_lan) в NetGuard для локального HTTP-сервера' })),
+        );
+
+        fieldGetters = () => {
+          const mirrorUrl = urlIn.value.trim();
+          if (!mirrorUrl) {
+            toast('Укажите URL HTTP/HTTPS зеркала', 'warn');
+            return { valid: false };
+          }
+          if (!isValidHttpUrl(mirrorUrl)) {
+            toast('Укажите корректный HTTP/HTTPS адрес зеркала', 'warn');
+            return { valid: false };
+          }
+          const creds = {};
+          if (passIn.value) {
+            creds.password = passIn.value;
+          }
+          return {
+            valid: true,
+            config: {
+              url: mirrorUrl,
+              username: userIn.value.trim(),
+              root_prefix: rootIn.value.trim(),
+              allow_lan: allowLanCb.checked ? 'true' : 'false',
+            },
+            credentials: creds,
+          };
+        };
+        return;
+      }
+
+      if (kind === 'union') {
+        const candidates = endpoints.filter((ep) => ep.id !== currentEndpointId);
+        const candidateIds = new Set(candidates.map((ep) => ep.id));
+        const initialIds = String(cfgInit.upstream_ids || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const selectedUpstreams = new Set(initialIds);
+        const orphanIds = Array.from(selectedUpstreams).filter((id) => !candidateIds.has(id));
+
+        let manualUpstreamsIn = null;
+        let selectorWrap = null;
+        if (candidates.length > 0) {
+          selectorWrap = el('div', { className: 'selector-list' });
+          for (const ep of candidates) {
+            const cb = el('input', {
+              type: 'checkbox',
+              checked: selectedUpstreams.has(ep.id),
+              on: {
+                change: () => {
+                  if (cb.checked) {
+                    selectedUpstreams.add(ep.id);
+                  } else {
+                    selectedUpstreams.delete(ep.id);
+                  }
+                },
+              },
+            });
+            selectorWrap.appendChild(
+              el('label', { className: 'selector-item' }, cb, el('span', { text: `${ep.name} (${providerLabel(ep.kind)})` })),
+            );
+          }
+          for (const orphanId of orphanIds) {
+            const cb = el('input', {
+              type: 'checkbox',
+              checked: selectedUpstreams.has(orphanId),
+              on: {
+                change: () => {
+                  if (cb.checked) {
+                    selectedUpstreams.add(orphanId);
+                  } else {
+                    selectedUpstreams.delete(orphanId);
+                  }
+                },
+              },
+            });
+            selectorWrap.appendChild(
+              el(
+                'label',
+                { className: 'selector-item' },
+                cb,
+                el('span', { className: 'text-danger mono', text: `${orphanId} (удалено / не найдено)` }),
+              ),
+            );
+          }
+        } else {
+          manualUpstreamsIn = el('input', {
+            className: 'input mono',
+            type: 'text',
+            value: cfgInit.upstream_ids || '',
+            placeholder: 'ID хранилищ через запятую: ep-1,ep-2',
+          });
+        }
+
+        const policySelect = el('select', { className: 'select' });
+        policySelect.appendChild(el('option', { value: 'mfs', text: 'Максимум свободного места (mfs — рекомендуется)' }));
+        policySelect.appendChild(el('option', { value: 'first', text: 'Первое хранилище в списке (first)' }));
+        policySelect.appendChild(el('option', { value: 'round_robin', text: 'По очереди между облаками (round_robin)' }));
+        policySelect.appendChild(el('option', { value: 'all', text: 'Копировать во все облака сразу (all)' }));
+        const knownPolicies = ['mfs', 'first', 'round_robin', 'all'];
+        policySelect.value = knownPolicies.includes(cfgInit.create_policy) ? cfgInit.create_policy : 'mfs';
+
+        const rootIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.root_prefix || '',
+          placeholder: 'Опционально: pool-root',
+        });
+
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'alert alert-cyan' },
+            icon('layers', 'cd-icon-sm'),
+            el('span', {
+              text: 'Union Pool объединяет несколько облаков и NAS в одно виртуальное хранилище с суммарной квотой и настраиваемой политикой размещения новых файлов.',
+            }),
+          ),
+        );
+        if (candidates.length === 0) {
+          dynamicHost.appendChild(
+            el(
+              'div',
+              { className: 'alert alert-warn' },
+              icon('alert', 'cd-icon-sm'),
+              el('span', { text: 'Сначала подключите хранилища-участники или укажите их ID через запятую вручную.' }),
+            ),
+          );
+        }
+        if (orphanIds.length > 0) {
+          dynamicHost.appendChild(
+            el(
+              'div',
+              { className: 'alert alert-warn' },
+              icon('alert', 'cd-icon-sm'),
+              el('span', {
+                text: `В пуле обнаружены удалённые или отсутствующие участники (${orphanIds.join(', ')}). Снимите с них отметки, чтобы починить пул и сохранить без ошибки.`,
+              }),
+            ),
+          );
+        }
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-field' },
+            el('label', { className: 'form-label', text: 'Хранилища-участники пула (upstream_ids)' }),
+            selectorWrap || manualUpstreamsIn,
+          ),
+        );
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Политика записи новых файлов (create_policy)' }), policySelect),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Корневая подпапка (root_prefix)' }), rootIn),
+          ),
+        );
+
+        fieldGetters = () => {
+          const ids =
+            candidates.length > 0
+              ? Array.from(selectedUpstreams)
+              : manualUpstreamsIn.value
+                  .split(/[,\s]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+          if (ids.length === 0) {
+            toast('Выберите хотя бы одно хранилище для объединения в Union Pool', 'warn');
+            return { valid: false };
+          }
+          return {
+            valid: true,
+            config: {
+              upstream_ids: ids.join(','),
+              create_policy: policySelect.value,
+              root_prefix: rootIn.value.trim(),
+            },
+            credentials: {},
+          };
+        };
+        return;
+      }
+
+      if (kind === 'compress') {
+        const baseCandidates = endpoints.filter((ep) => ep.id !== currentEndpointId);
+        const hasBaseCandidates = baseCandidates.length > 0;
+        let baseSelect = null;
+        let baseTextIn = null;
+
+        if (hasBaseCandidates) {
+          baseSelect = el('select', { className: 'select' });
+          baseSelect.appendChild(el('option', { value: '', text: '— Выберите базовое хранилище —' }));
+          let initFound = false;
+          for (const ep of baseCandidates) {
+            if (cfgInit.base_endpoint_id && ep.id === cfgInit.base_endpoint_id) {
+              initFound = true;
+            }
+            baseSelect.appendChild(el('option', { value: ep.id, text: `${ep.name} (${providerLabel(ep.kind)})` }));
+          }
+          if (cfgInit.base_endpoint_id && !initFound) {
+            baseSelect.appendChild(el('option', { value: cfgInit.base_endpoint_id, text: cfgInit.base_endpoint_id }));
+          }
+          baseSelect.value = cfgInit.base_endpoint_id || baseCandidates[0].id;
+        } else {
+          baseTextIn = el('input', {
+            className: 'input mono',
+            type: 'text',
+            value: cfgInit.base_endpoint_id || '',
+            placeholder: 'ID базового хранилища (ep-...)',
+          });
+        }
+
+        const levelSelect = el('select', { className: 'select' });
+        levelSelect.appendChild(el('option', { value: 'fastest', text: 'Максимальная скорость (fastest)' }));
+        levelSelect.appendChild(el('option', { value: 'default', text: 'Сбалансированный (default — рекомендуется)' }));
+        levelSelect.appendChild(el('option', { value: 'better', text: 'Усиленное сжатие (better)' }));
+        levelSelect.appendChild(el('option', { value: 'best', text: 'Максимальное сжатие (best)' }));
+        const knownLevels = ['fastest', 'default', 'better', 'best'];
+        levelSelect.value = knownLevels.includes(cfgInit.level) ? cfgInit.level : 'default';
+
+        const rawSkip = String(cfgInit.skip_incompressible ?? '').trim().toLowerCase();
+        const skipIncompCb = el('input', {
+          type: 'checkbox',
+          checked: rawSkip === '' ? true : rawSkip === 'true' || rawSkip === '1',
+        });
+        const rootIn = el('input', {
+          className: 'input mono',
+          type: 'text',
+          value: cfgInit.root_prefix || '',
+          placeholder: 'Опционально: compressed',
+        });
+
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'alert alert-cyan' },
+            icon('archive', 'cd-icon-sm'),
+            el('span', {
+              text: 'Прозрачное потоковое сжатие Zstd с проверкой SHA-256 поверх любого облака, NAS, Union Pool или E2EE Crypt.',
+            }),
+          ),
+        );
+        if (!hasBaseCandidates) {
+          dynamicHost.appendChild(
+            el(
+              'div',
+              { className: 'alert alert-warn' },
+              icon('alert', 'cd-icon-sm'),
+              el('span', { text: 'Сначала подключите базовое хранилище, поверх которого будет работать сжатие Zstd, либо укажите его ID вручную.' }),
+            ),
+          );
+        }
+        dynamicHost.appendChild(
+          el(
+            'div',
+            { className: 'form-grid' },
+            el(
+              'div',
+              { className: 'form-field form-field-full' },
+              el('label', { className: 'form-label', text: 'Базовое хранилище (base_endpoint_id)' }),
+              baseSelect || baseTextIn,
+            ),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Уровень сжатия Zstd (level)' }), levelSelect),
+            el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Подпапка контейнера (root_prefix)' }), rootIn),
+          ),
+        );
+        dynamicHost.appendChild(
+          el(
+            'label',
+            { className: 'checkbox-row' },
+            skipIncompCb,
+            el('span', { text: 'Пропускать уже сжатые форматы (.jpg, .mp4, .zip, .pdf и др.)' }),
+          ),
+        );
+
+        fieldGetters = () => {
+          const baseId = (baseSelect ? baseSelect.value : baseTextIn.value).trim();
+          if (!baseId) {
+            toast('Выберите базовое хранилище для Zstd Compress', 'warn');
+            return { valid: false };
+          }
+          return {
+            valid: true,
+            config: {
+              base_endpoint_id: baseId,
+              level: levelSelect.value,
+              skip_incompressible: skipIncompCb.checked ? 'true' : 'false',
+              root_prefix: rootIn.value.trim(),
+            },
+            credentials: {},
+          };
+        };
+        return;
+      }
+
       if (kind === 'crypt') {
-        const baseCandidates = endpoints.filter((ep) => ep.kind !== 'crypt' && ep.id !== currentEndpointId);
+        const baseCandidates = endpoints.filter((ep) => ep.id !== currentEndpointId);
         const hasBaseCandidates = baseCandidates.length > 0;
         let baseSelect = null;
         let baseTextIn = null;

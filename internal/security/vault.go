@@ -48,6 +48,7 @@ func OpenOrCreateVault(keyPath string) (*Vault, error) {
 		return nil, fmt.Errorf("%w: vault key path must not be empty", domain.ErrInvalidInput)
 	}
 
+	// #nosec G304 -- keyPath is the application-configured vault.key path
 	raw, err := os.ReadFile(keyPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -157,6 +158,7 @@ func oauthAAD(endpointID, field string) ([]byte, error) {
 func sealEnvelope(aead cipher.AEAD, aad, plaintext []byte) []byte {
 	dst := make([]byte, 1, 1+len(plaintext)+aead.Overhead())
 	dst[0] = vaultWireVersion
+	// #nosec G407 -- cipher.NewGCMWithRandomNonce generates a fresh CSPRNG nonce when nonce is nil
 	return aead.Seal(dst, nil, plaintext, aad)
 }
 
@@ -237,6 +239,7 @@ func (v *Vault) DecryptOAuth(endpointID, field string, blob []byte) ([]byte, err
 
 // EncryptCredentials JSON-encodes creds and encrypts them bound to endpointID.
 func (v *Vault) EncryptCredentials(endpointID string, creds domain.EndpointCredentials) ([]byte, error) {
+	// #nosec G117 -- serialized strictly in memory before immediate AES-256-GCM Vault encryption and zeroing
 	raw, err := json.Marshal(creds)
 	if err != nil {
 		return nil, fmt.Errorf("marshal credentials: %w", err)

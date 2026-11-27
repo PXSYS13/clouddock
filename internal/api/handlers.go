@@ -8,6 +8,8 @@ import (
 
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/store"
+	"github.com/PXSYS13/clouddock/internal/versions"
 )
 
 func nonNilSlice[T any](s []T) []T {
@@ -730,4 +732,227 @@ func (s *server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		params.Set("endpoint_id", res.EndpointID)
 	}
 	http.Redirect(w, r, "/#/storages?"+params.Encode(), http.StatusFound)
+}
+
+// Cross-Cloud Search, Version Manager & Portable Config Backup
+
+func (s *server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
+	qVals := r.URL.Query()
+	limit, err := parseLimitParam(r, 50, 500)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	offset := 0
+	if rawOffset := strings.TrimSpace(qVals.Get("offset")); rawOffset != "" {
+		v, pErr := strconv.Atoi(rawOffset)
+		if pErr != nil || v < 0 {
+			writeError(w, domain.ErrInvalidInput)
+			return
+		}
+		offset = v
+	}
+
+	var minSize, maxSize int64
+	if rawMin := strings.TrimSpace(qVals.Get("min_size")); rawMin != "" {
+		v, pErr := strconv.ParseInt(rawMin, 10, 64)
+		if pErr != nil || v < 0 {
+			writeError(w, domain.ErrInvalidInput)
+			return
+		}
+		minSize = v
+	}
+	if rawMax := strings.TrimSpace(qVals.Get("max_size")); rawMax != "" {
+		v, pErr := strconv.ParseInt(rawMax, 10, 64)
+		if pErr != nil || v < 0 {
+			writeError(w, domain.ErrInvalidInput)
+			return
+		}
+		maxSize = v
+	}
+
+	onlyFiles, err := parseOptionalBoolParam(qVals.Get("only_files"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	onlyDirs, err := parseOptionalBoolParam(qVals.Get("only_dirs"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	sortBy := strings.ToLower(strings.TrimSpace(qVals.Get("sort")))
+	if sortBy == "" {
+		sortBy = "mod_time"
+	}
+	sortDesc := sortBy != "name"
+	if rawOrder := strings.ToLower(strings.TrimSpace(qVals.Get("order"))); rawOrder != "" {
+		switch rawOrder {
+		case "desc":
+			sortDesc = true
+		case "asc":
+			sortDesc = false
+		default:
+			writeError(w, domain.ErrInvalidInput)
+			return
+		}
+	}
+
+	var endpointIDs []string
+	seenEP := make(map[string]struct{})
+	for _, rawEPs := range qVals["endpoint_id"] {
+		for _, part := range strings.Split(rawEPs, ",") {
+			id := strings.TrimSpace(part)
+			if id == "" {
+				continue
+			}
+			if _, dup := seenEP[id]; dup {
+				continue
+			}
+			if len(endpointIDs) >= 200 {
+				writeError(w, domain.ErrInvalidInput)
+				return
+			}
+			seenEP[id] = struct{}{}
+			endpointIDs = append(endpointIDs, id)
+		}
+	}
+
+	res, err := s.svc.SearchFiles(r.Context(), store.SearchQuery{
+		Query:       qVals.Get("q"),
+		EndpointIDs: endpointIDs,
+		Ext:         qVals.Get("ext"),
+		MinSize:     minSize,
+		MaxSize:     maxSize,
+		OnlyFiles:   onlyFiles,
+		OnlyDirs:    onlyDirs,
+		SortBy:      sortBy,
+		SortDesc:    sortDesc,
+		Limit:       limit,
+		Offset:      offset,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res.Hits = nonNilSlice(res.Hits)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func parseOptionalBoolParam(raw string) (bool, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "false", "0":
+		return false, nil
+	case "true", "1":
+		return true, nil
+	default:
+		return false, domain.ErrInvalidInput
+	}
+}
+
+func (s *server) handleListEndpointVersions(w http.ResponseWriter, r *http.Request) {
+	id, err := requirePathID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	prefix := r.URL.Query().Get("prefix")
+	groups, err := s.svc.ListEndpointVersions(r.Context(), id, prefix)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		EndpointID string                  `json:"endpoint_id"`
+		Prefix     string                  `json:"prefix,omitempty"`
+		Groups     []versions.VersionGroup `json:"groups"`
+	}{
+		EndpointID: id,
+		Prefix:     prefix,
+		Groups:     nonNilSlice(groups),
+	})
+}
+
+func (s *server) handleRestoreEndpointVersion(w http.ResponseWriter, r *http.Request) {
+	id, err := requirePathID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req VersionRestoreRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if strings.TrimSpace(req.VersionPath) == "" {
+		writeError(w, domain.ErrInvalidInput)
+		return
+	}
+	ent, err := s.svc.RestoreEndpointVersion(r.Context(), id, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ent)
+}
+
+func (s *server) handlePruneEndpointVersions(w http.ResponseWriter, r *http.Request) {
+	id, err := requirePathID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req VersionPruneRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := s.svc.PruneEndpointVersions(r.Context(), id, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	res.DeletedPaths = nonNilSlice(res.DeletedPaths)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *server) handleExportConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req ConfigExportRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Passphrase == "" {
+		writeError(w, domain.ErrInvalidInput)
+		return
+	}
+	resp, err := s.svc.ExportConfig(r.Context(), req.Passphrase)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req ConfigImportRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Passphrase == "" || len(req.Bundle) == 0 {
+		writeError(w, domain.ErrInvalidInput)
+		return
+	}
+	resp, err := s.svc.ImportConfig(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

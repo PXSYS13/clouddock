@@ -5,7 +5,7 @@
 ## 1. Нулевая телеметрия и Сетевой замок (`NetGuard`)
 
 - **Default-Deny при старте:** пока вы не добавили ни одного облака или NAS, CloudDock физически не может открыть ни одного исходящего TCP/HTTP соединения.
-- **Единая точка выхода:** все 19 сетевых и локальных бэкендов (`webdav`, `ftp`, `ftps`, `sftp`, `smb`, `s3`, `yadisk`, `gdrive`, `dropbox`, `onedrive`, `mega`, `b2`, `pcloud`, `box`, `azureblob`, `gcs`, `seafile`, `koofr`) и обмен кодов `internal/oauth` обязаны открывать соединения исключительно через `internal/security/netguard.go`. Использование `http.DefaultClient`, `http.Get`, `net.Dial`, `tls.Dial` запрещено автоматическим AST-тестом (`internal/security/arch_guard_test.go`).
+- **Единая точка выхода:** все 23 прямых сетевых и локальных бэкенда (`local`, `webdav`, `ftp`, `ftps`, `sftp`, `smb`, `s3`, `yadisk`, `gdrive`, `dropbox`, `onedrive`, `mega`, `b2`, `pcloud`, `box`, `azureblob`, `gcs`, `seafile`, `koofr`, `swift`, `hidrive`, `opendrive`, `http`), 3 виртуальных мета-бэкенда (`crypt`, `compress`, `union`) и обмен кодов `internal/oauth` обязаны открывать соединения исключительно через `internal/security/netguard.go`. Использование `http.DefaultClient`, `http.Get`, `net.Dial`, `tls.Dial` запрещено автоматическим AST-тестом (`internal/security/arch_guard_test.go`).
 - **Защита от DNS Rebinding и SSRF:**
   - DNS-резолвинг выполняется один раз внутри `NetGuard.DialContext` с последующим подключением строго к проверенному IP.
   - Link-local и cloud metadata адреса (`169.254.0.0/16`, `fe80::/10`), multicast и зарезервированные диапазоны блокируются всегда.
@@ -51,11 +51,17 @@
 - **Версионирование (`.clouddock_versions`):** опциональная защита сохраняет предыдущую копию файла в `.clouddock_versions/<UTC_TS>/<relPath>` перед перезаписью или удалением.
 - **Честная верификация SHA-256:** `syncer` и `replicator` доверяют серверному SHA-256 только у провайдеров с нативным SHA-256 (`local`, `yadisk`, `pcloud`); для остальных выполняется контрольное перечитывание `Open()`.
 
+- **Портативный зашифрованный бэкап конфигурации (`.cdbackup`, `internal/security/backup.go`):**
+  - Шифрование **Argon2id** (RFC 9106: `time=3, memory=64 MiB, threads=4`, 32-байтная CSPRNG соль) + **AES-256-GCM** (96-битный CSPRNG nonce, AAD `clouddock-backup-v1`).
+  - Строгая проверка границ KDF до вычисления (`time 1..10`, `memory 8..512 MiB`, `threads 1..16`, `raw <= 32 MiB`) для защиты от DoS при импорте недоверенных файлов; при импорте каждое хранилище, путь, правило NetGuard и задание повторно валидируются, а секреты перешифровываются в локальный `Vault` нового хоста.
+- **Пиннинг TLS-сертификатов (`VerifyConnection`):** проверка SHA-256 отпечатка в `internal/security/tls.go` и `internal/provider/ftp/ftp.go` выполняется через `VerifyConnection` с `SessionTicketsDisabled: true`, исключая обход проверки при возобновлении TLS-сессий (gosec G123).
+
 ## Как проверить самостоятельно
 
 ```bash
-CGO_ENABLED=0 go test -count=1 ./internal/security/... ./internal/web/... ./internal/api/... ./internal/oauth/... ./internal/provider/crypt/...
+CGO_ENABLED=0 go test -count=1 ./internal/security/... ./internal/web/... ./internal/api/... ./internal/oauth/... ./internal/provider/crypt/... ./internal/provider/compress/...
 staticcheck ./...
+gosec -severity=medium -confidence=medium ./...
 govulncheck ./...
 ```
 

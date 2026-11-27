@@ -752,6 +752,7 @@ func putSpooledFile(
 	spoolSize int64,
 	opts provider.PutOptions,
 ) (domain.Entry, error) {
+	// #nosec G304 -- spoolPath created internally via os.CreateTemp
 	f, err := os.Open(spoolPath)
 	if err != nil {
 		return domain.Entry{}, fmt.Errorf("open conflict spool file: %w", err)

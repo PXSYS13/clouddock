@@ -3,7 +3,7 @@ package b2
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- Backblaze B2 API requires X-Bz-Content-Sha1 header; SHA-256 enforces CloudDock integrity
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -698,7 +698,7 @@ func (p *Provider) Put(ctx context.Context, relPath string, r io.Reader, size in
 }
 
 func (p *Provider) putSmallFile(ctx context.Context, rel, key string, data []byte, opts provider.PutOptions) (domain.Entry, error) {
-	h1 := sha1.New()
+	h1 := sha1.New() // #nosec G401 -- Backblaze B2 protocol requires SHA-1 header alongside SHA-256
 	h256 := sha256.New()
 	mw := io.MultiWriter(h1, h256)
 	_, _ = mw.Write(data)
@@ -849,7 +849,7 @@ func (p *Provider) putLargeFile(ctx context.Context, rel, key string, r io.Reade
 		chunk := buf[:n]
 		_, _ = totalSHA256.Write(chunk)
 		totalBytes += int64(n)
-		sum1 := sha1.Sum(chunk)
+		sum1 := sha1.Sum(chunk) // #nosec G401 -- Backblaze B2 protocol requires per-part SHA-1 header
 		partSHA1 := hex.EncodeToString(sum1[:])
 
 		if upErr := p.uploadLargePart(ctx, started.FileID, partNum, chunk, partSHA1); upErr != nil {

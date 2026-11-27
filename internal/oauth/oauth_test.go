@@ -88,6 +88,7 @@ func TestSupportedKindsAndDefaultSpecs(t *testing.T) {
 		domain.ProviderBox,
 		domain.ProviderDropbox,
 		domain.ProviderGDrive,
+		domain.ProviderHiDrive,
 		domain.ProviderOneDrive,
 		domain.ProviderPCloud,
 		domain.ProviderYaDisk,
@@ -117,7 +118,7 @@ func TestSupportedKindsAndDefaultSpecs(t *testing.T) {
 	}
 }
 
-func TestStartAuthAllSixProviders(t *testing.T) {
+func TestStartAuthAllProviders(t *testing.T) {
 	t.Parallel()
 
 	vault := newTestVault(t)
@@ -182,6 +183,13 @@ func TestStartAuthAllSixProviders(t *testing.T) {
 			region:       "us",
 			wantBase:     "https://my.pcloud.com/oauth2/authorize",
 			wantTokenURL: "https://api.pcloud.com/oauth2_token",
+		},
+		{
+			name:         "hidrive",
+			kind:         domain.ProviderHiDrive,
+			wantBase:     "https://my.hidrive.com/client/authorize",
+			wantTokenURL: "https://my.hidrive.com/oauth2/token",
+			wantScope:    "rw",
 		},
 	}
 
@@ -761,8 +769,8 @@ func TestValidationAndEdgeCases(t *testing.T) {
 
 	// Zero-value Manager works safely without panic.
 	var zeroMgr Manager
-	if len(zeroMgr.SupportedKinds()) != 6 {
-		t.Errorf("zero-value Manager SupportedKinds len = %d, want 6", len(zeroMgr.SupportedKinds()))
+	if len(zeroMgr.SupportedKinds()) != 7 {
+		t.Errorf("zero-value Manager SupportedKinds len = %d, want 7", len(zeroMgr.SupportedKinds()))
 	}
 }
 
@@ -860,4 +868,79 @@ func TestExchangeCodeCapsHugeExpiresIn(t *testing.T) {
 	if res.ClientID != "cid-huge" || res.Region != "eu" {
 		t.Fatalf("ClientID=%q Region=%q, want cid-huge / eu", res.ClientID, res.Region)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestExchangeCodeSanitizesTransportErrorURL(t *testing.T) {
+	t.Parallel()
+
+	sentinelErr := errors.New("dial tcp timeout")
+	mgr := NewManager(nil)
+
+	t.Run("direct query token on tokenURL scrubbed", func(t *testing.T) {
+		startResp, err := mgr.StartAuth(StartRequest{
+			Kind:        domain.ProviderGDrive,
+			ClientID:    "cid-scrub",
+			RedirectURI: "http://127.0.0.1:8787/oauth/callback",
+			Spec: &ProviderSpec{
+				AuthURL:  "https://auth.example.com/authorize",
+				TokenURL: "https://token.example.com/oauth2/token?client_secret=SUPER_SECRET_QS&code=LEAKED_CODE",
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartAuth: %v", err)
+		}
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, sentinelErr
+			}),
+		}
+
+		_, err = mgr.ExchangeCode(context.Background(), startResp.State, "auth-code-1", client)
+		if !errors.Is(err, ErrTokenExchange) || !errors.Is(err, sentinelErr) {
+			t.Fatalf("err = %v, want ErrTokenExchange wrapping sentinelErr", err)
+		}
+		if strings.Contains(err.Error(), "SUPER_SECRET_QS") || strings.Contains(err.Error(), "LEAKED_CODE") {
+			t.Fatalf("ExchangeCode transport error leaked query secrets: %q", err.Error())
+		}
+	})
+
+	t.Run("nested url.Error query token scrubbed when outer URL clean", func(t *testing.T) {
+		startResp, err := mgr.StartAuth(StartRequest{
+			Kind:        domain.ProviderGDrive,
+			ClientID:    "cid-scrub-nested",
+			RedirectURI: "http://127.0.0.1:8787/oauth/callback",
+			Spec: &ProviderSpec{
+				AuthURL:  "https://auth.example.com/authorize",
+				TokenURL: "https://token.example.com/oauth2/token",
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartAuth: %v", err)
+		}
+
+		client := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, &url.Error{
+					Op:  "Get",
+					URL: "https://idp.example.com/bounce?access_token=NESTED_OAUTH_SECRET",
+					Err: sentinelErr,
+				}
+			}),
+		}
+
+		_, err = mgr.ExchangeCode(context.Background(), startResp.State, "auth-code-2", client)
+		if !errors.Is(err, ErrTokenExchange) || !errors.Is(err, sentinelErr) {
+			t.Fatalf("err = %v, want ErrTokenExchange wrapping sentinelErr", err)
+		}
+		if strings.Contains(err.Error(), "NESTED_OAUTH_SECRET") || strings.Contains(err.Error(), "access_token=") {
+			t.Fatalf("ExchangeCode nested transport error leaked secret: %q", err.Error())
+		}
+	})
 }

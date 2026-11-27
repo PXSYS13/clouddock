@@ -2,7 +2,7 @@ package indexer
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- secondary non-cryptographic ETag compatibility checksum; SHA-256 enforces integrity
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -399,7 +399,7 @@ func computeDualHash(ctx context.Context, p provider.StorageProvider, relPath st
 	defer rc.Close()
 
 	shaHasher := sha256.New()
-	md5Hasher := md5.New()
+	md5Hasher := md5.New() // #nosec G401 -- secondary cloud ETag checksum alongside SHA-256
 	if _, err := io.Copy(io.MultiWriter(shaHasher, md5Hasher), &ctxReader{ctx: ctx, r: rc}); err != nil {
 		return "", "", fmt.Errorf("hash %q: %w", relPath, err)
 	}

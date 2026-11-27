@@ -390,6 +390,7 @@ func (s *Store) FindProbableDuplicateGroups(ctx context.Context, endpointIDs []s
 	epFilter, epArgs := endpointInClause("f", endpointIDs)
 	subFilter, subArgs := endpointInClause("fi", endpointIDs)
 
+	// #nosec G201 -- subFilter and epFilter only emit parameterized IN (?, ?, ...) placeholders
 	q := fmt.Sprintf(`
 SELECT f.id, f.endpoint_id, COALESCE(e.name, ''), COALESCE(e.kind, ''),
        f.path, f.name_lower, f.size, f.mod_time,
@@ -484,6 +485,7 @@ func (s *Store) queryHashDuplicateGroups(
 	epFilter, epArgs := endpointInClause("f", endpointIDs)
 	subFilter, subArgs := endpointInClause("fi", endpointIDs)
 
+	// #nosec G201 -- subFilter and epFilter only emit parameterized IN (?, ?, ...) placeholders
 	q := fmt.Sprintf(`
 SELECT f.id, f.endpoint_id, COALESCE(e.name, ''), COALESCE(e.kind, ''),
        f.path, f.size, f.mod_time,
@@ -574,6 +576,7 @@ func (s *Store) queryNativeHashDuplicateGroups(
 	epFilter, epArgs := endpointInClause("f", endpointIDs)
 	subFilter, subArgs := endpointInClause("fi", endpointIDs)
 
+	// #nosec G201 -- subFilter and epFilter only emit parameterized IN (?, ?, ...) placeholders
 	q := fmt.Sprintf(`
 SELECT f.id, f.endpoint_id, COALESCE(e.name, ''), COALESCE(e.kind, ''),
        f.path, f.size, f.mod_time,

@@ -117,4 +117,12 @@ func (s *server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	mux.HandleFunc("PATCH /api/v1/settings", s.handleUpdateSettings)
 	mux.HandleFunc("POST /api/v1/oauth/{kind}/start", s.handleOAuthStart)
+
+	// Cross-Cloud Search, Version Manager & Portable Config Backup
+	mux.HandleFunc("GET /api/v1/search", s.handleSearchFiles)
+	mux.HandleFunc("GET /api/v1/endpoints/{id}/versions", s.handleListEndpointVersions)
+	mux.HandleFunc("POST /api/v1/endpoints/{id}/versions/restore", s.handleRestoreEndpointVersion)
+	mux.HandleFunc("POST /api/v1/endpoints/{id}/versions/prune", s.handlePruneEndpointVersions)
+	mux.HandleFunc("POST /api/v1/config/export", s.handleExportConfig)
+	mux.HandleFunc("POST /api/v1/config/import", s.handleImportConfig)
 }

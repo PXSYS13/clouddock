@@ -3,7 +3,7 @@ package azureblob
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- Azure Blob REST API uses Content-MD5 header; SHA-256 enforces CloudDock integrity
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -635,7 +635,7 @@ func (p *Provider) putSingle(ctx context.Context, rel, key string, data []byte, 
 		return domain.Entry{}, fmt.Errorf("%w: sha256 mismatch: got %s want %s", domain.ErrInvalidInput, shaHex, opts.ExpectedSHA256)
 	}
 
-	md5Sum := md5.Sum(data)
+	md5Sum := md5.Sum(data) // #nosec G401 -- Azure Blob Content-MD5 protocol header alongside SHA-256
 	md5Hex := hex.EncodeToString(md5Sum[:])
 	md5B64 := base64.StdEncoding.EncodeToString(md5Sum[:])
 
@@ -690,7 +690,7 @@ func (p *Provider) putSingle(ctx context.Context, rel, key string, data []byte, 
 func (p *Provider) putBlockList(ctx context.Context, rel, key string, r io.Reader, opts provider.PutOptions) (domain.Entry, error) {
 	buf := make([]byte, p.blockSize)
 	shaHasher := sha256.New()
-	md5Hasher := md5.New()
+	md5Hasher := md5.New() // #nosec G401 -- Azure Blob Content-MD5 protocol header alongside SHA-256
 	var totalBytes int64
 	blockIDs := make([]string, 0, 8)
 
@@ -773,7 +773,7 @@ func (p *Provider) putBlock(ctx context.Context, key, blockID string, data []byt
 	}
 	var headers map[string]string
 	if len(data) > 0 {
-		sum := md5.Sum(data)
+		sum := md5.Sum(data) // #nosec G401 -- Azure Blob block Content-MD5 header
 		headers = map[string]string{
 			"Content-MD5": base64.StdEncoding.EncodeToString(sum[:]),
 		}

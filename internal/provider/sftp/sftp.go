@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"os"
 	"path"
@@ -339,8 +340,8 @@ func (p *Provider) Quota(ctx context.Context) (domain.Quota, error) {
 			return nil
 		}
 
-		total := int64(vfs.TotalSpace())
-		free := int64(vfs.FreeSpace())
+		total := clampUint64ToInt64(vfs.TotalSpace())
+		free := clampUint64ToInt64(vfs.FreeSpace())
 		used := total - free
 		if used < 0 {
 			used = 0
@@ -354,6 +355,13 @@ func (p *Provider) Quota(ctx context.Context) (domain.Quota, error) {
 		return nil
 	})
 	return out, err
+}
+
+func clampUint64ToInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }
 
 func (p *Provider) Stat(ctx context.Context, relPath string) (domain.Entry, error) {

@@ -89,5 +89,6 @@ func backoffWithJitter(attempt int, baseDelay, maxDelay time.Duration) time.Dura
 	if half <= 0 {
 		return delay
 	}
+	// #nosec G404 -- non-cryptographic retry backoff jitter
 	return half + time.Duration(rand.Int64N(int64(half)+1))
 }

@@ -461,11 +461,13 @@ func (a *App) BuildProvider(ctx context.Context, endpointID string) (provider.St
 	return a.buildProvider(ctx, endpointID)
 }
 
-// SupportedProviders returns a sorted list of all supported provider kinds (19 direct + crypt).
+// SupportedProviders returns a sorted list of all supported provider kinds (23 direct + crypt, compress, union).
 func (a *App) SupportedProviders() []domain.ProviderKind {
 	kinds := a.registry.SupportedKinds()
-	if !slices.Contains(kinds, domain.ProviderCrypt) {
-		kinds = append(kinds, domain.ProviderCrypt)
+	for _, meta := range []domain.ProviderKind{domain.ProviderCrypt, domain.ProviderCompress, domain.ProviderUnion} {
+		if !slices.Contains(kinds, meta) {
+			kinds = append(kinds, meta)
+		}
 	}
 	slices.Sort(kinds)
 	return kinds
@@ -549,7 +551,7 @@ func loadNetGuardRulesOnStartup(ctx context.Context, st *store.Store, ng *securi
 	}
 
 	for _, ep := range endpoints {
-		if ep.Kind == domain.ProviderLocal || ep.Kind == domain.ProviderCrypt || hasEndpointRule[ep.ID] {
+		if ep.Kind == domain.ProviderLocal || ep.Kind == domain.ProviderCrypt || ep.Kind == domain.ProviderCompress || ep.Kind == domain.ProviderUnion || hasEndpointRule[ep.ID] {
 			continue
 		}
 		defaultHosts, allowLAN := security.ProviderDefaultHosts(ep.Kind, ep.Config)
@@ -560,7 +562,8 @@ func loadNetGuardRulesOnStartup(ctx context.Context, st *store.Store, ng *securi
 		if len(hosts) == 0 {
 			continue
 		}
-		ng.SyncEndpointRules(ep.ID, hosts, allowLAN)
+		ngRules := buildEndpointNetGuardRules(ep.ID, hosts, allowLAN, parseExplicitAllowLAN(ep.Config), time.Now().UTC())
+		syncEndpointNetGuardRules(ng, ep.ID, ngRules)
 	}
 	return nil
 }

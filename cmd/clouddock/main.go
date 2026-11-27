@@ -37,6 +37,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runSyncCmd(args[1:], stdout, stderr)
 		case "dedup":
 			return runDedupCmd(args[1:], stdout, stderr)
+		case "search":
+			return runSearchCmd(args[1:], stdout, stderr)
+		case "versions":
+			return runVersionsCmd(args[1:], stdout, stderr)
+		case "config":
+			return runConfigCmd(args[1:], stdout, stderr)
 		case "version":
 			_, _ = fmt.Fprintf(stdout, "CloudDock v%s\n", config.Version)
 			return 0
@@ -51,13 +57,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "CloudDock v%s — Multi-Cloud Backup Control Center\n\n", config.Version)
 	_, _ = fmt.Fprintln(w, "Usage:")
-	_, _ = fmt.Fprintln(w, "  clouddock [serve] [flags]          Start local WebUI and sync engine (default)")
-	_, _ = fmt.Fprintln(w, "  clouddock providers                List all 20 supported backends and 26 presets")
-	_, _ = fmt.Fprintln(w, "  clouddock doctor [flags]           Verify Vault, SQLite WAL, NetGuard, and local drives")
-	_, _ = fmt.Fprintln(w, "  clouddock ls [flags] <ep> [prefix] Browse files in any cloud, NAS, or E2EE crypt endpoint")
-	_, _ = fmt.Fprintln(w, "  clouddock sync [flags] <job_id>    Plan (--dry-run) or run a sync job from CLI")
-	_, _ = fmt.Fprintln(w, "  clouddock dedup [flags]            Scan cross-cloud duplicates from the local index")
-	_, _ = fmt.Fprintln(w, "  clouddock version                  Print CloudDock version")
+	_, _ = fmt.Fprintln(w, "  clouddock [serve] [flags]            Start local WebUI and sync engine (default)")
+	_, _ = fmt.Fprintln(w, "  clouddock providers                  List all 26 supported backends and 44 presets")
+	_, _ = fmt.Fprintln(w, "  clouddock doctor [flags]             Verify Vault, SQLite WAL, NetGuard, and local drives")
+	_, _ = fmt.Fprintln(w, "  clouddock ls [flags] <ep> [prefix]   Browse files in any cloud, NAS, union, compress, or crypt endpoint")
+	_, _ = fmt.Fprintln(w, "  clouddock sync [flags] <job_id>      Plan (--dry-run) or run a sync job from CLI")
+	_, _ = fmt.Fprintln(w, "  clouddock dedup [flags]              Scan cross-cloud duplicates from the local index")
+	_, _ = fmt.Fprintln(w, "  clouddock search [flags] [query]     Search indexed files across all connected clouds and NAS")
+	_, _ = fmt.Fprintln(w, "  clouddock versions list|restore|prune Manage .clouddock_versions snapshots on an endpoint")
+	_, _ = fmt.Fprintln(w, "  clouddock config export|import       Export or restore an encrypted .cdbackup configuration bundle")
+	_, _ = fmt.Fprintln(w, "  clouddock version                    Print CloudDock version")
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {

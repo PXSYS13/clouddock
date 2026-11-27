@@ -21,6 +21,7 @@ func openBrowser(rawURL string) error {
 	}
 
 	name, args := browserCommand(runtime.GOOS, parsed.String())
+	// #nosec G204 -- fixed OS browser launcher with validated http/https local URL
 	cmd := exec.Command(name, args...)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", name, err)

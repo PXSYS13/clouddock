@@ -25,6 +25,12 @@ const (
 	ProviderSeafile   ProviderKind = "seafile"
 	ProviderKoofr     ProviderKind = "koofr"
 	ProviderCrypt     ProviderKind = "crypt"
+	ProviderSwift     ProviderKind = "swift"
+	ProviderHiDrive   ProviderKind = "hidrive"
+	ProviderOpenDrive ProviderKind = "opendrive"
+	ProviderHTTP      ProviderKind = "http"
+	ProviderUnion     ProviderKind = "union"
+	ProviderCompress  ProviderKind = "compress"
 )
 
 func (k ProviderKind) Valid() bool {
@@ -33,7 +39,9 @@ func (k ProviderKind) Valid() bool {
 		ProviderSFTP, ProviderSMB, ProviderS3, ProviderYaDisk,
 		ProviderGDrive, ProviderDropbox, ProviderOneDrive, ProviderMega,
 		ProviderB2, ProviderPCloud, ProviderBox, ProviderAzureBlob,
-		ProviderGCS, ProviderSeafile, ProviderKoofr, ProviderCrypt:
+		ProviderGCS, ProviderSeafile, ProviderKoofr, ProviderCrypt,
+		ProviderSwift, ProviderHiDrive, ProviderOpenDrive, ProviderHTTP,
+		ProviderUnion, ProviderCompress:
 		return true
 	default:
 		return false

@@ -458,6 +458,7 @@ func pullSingleFile(
 	}
 
 	putEntry, putErr := func() (domain.Entry, error) {
+		// #nosec G304 -- spoolPath created internally via os.CreateTemp
 		f, err := os.Open(spoolPath)
 		if err != nil {
 			return domain.Entry{}, fmt.Errorf("open spool file: %w", err)

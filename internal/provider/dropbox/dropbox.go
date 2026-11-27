@@ -902,7 +902,8 @@ func encodeDropboxAPIArg(v any) (string, error) {
 	var sb strings.Builder
 	sb.Grow(len(raw))
 	for _, r := range string(raw) {
-		if r <= 0x7f {
+		if r >= 0 && r <= 0x7f {
+			// #nosec G115 -- r bounded to ASCII range [0, 0x7f].
 			sb.WriteByte(byte(r))
 			continue
 		}

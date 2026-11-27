@@ -1206,6 +1206,185 @@ func TestProviderDefaultHosts(t *testing.T) {
 			wantLAN:   false,
 		},
 		{
+			name:      "union meta-wrapper delegates egress to upstream endpoints",
+			kind:      domain.ProviderUnion,
+			cfg:       map[string]string{"upstream_ids": "ep-1,ep-2", "url": "http://127.0.0.1:8080", "allow_lan": "true"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name:      "compress meta-wrapper delegates egress to base endpoint",
+			kind:      domain.ProviderCompress,
+			cfg:       map[string]string{"base_endpoint_id": "ep-1", "url": "http://127.0.0.1:8080", "allow_lan": "true"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name:         "swift public auth_url and storage_url",
+			kind:         domain.ProviderSwift,
+			cfg:          map[string]string{"auth_url": "https://auth.selcdn.ru/v1.0", "storage_url": "https://api.selcdn.ru/v1/SEL_123"},
+			wantContains: []string{"auth.selcdn.ru:443", "api.selcdn.ru:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "swift deduplicates identical auth_url and storage_url hosts",
+			kind:         domain.ProviderSwift,
+			cfg:          map[string]string{"auth_url": "https://swift.example.com/auth/v1.0", "storage_url": "https://swift.example.com/v1/AUTH_1"},
+			wantContains: []string{"swift.example.com:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "swift LAN auth_url and storage_url enables allowLAN",
+			kind:         domain.ProviderSwift,
+			cfg:          map[string]string{"auth_url": "http://192.168.1.20:5000/v3", "storage_url": "http://192.168.1.21:8080/v1/AUTH_1"},
+			wantContains: []string{"192.168.1.20:5000", "192.168.1.21:8080"},
+			wantLAN:      true,
+		},
+		{
+			name:         "swift public auth_url with explicit allow_lan true",
+			kind:         domain.ProviderSwift,
+			cfg:          map[string]string{"auth_url": "https://keystone.example.com:5000/v3", "allow_lan": "true"},
+			wantContains: []string{"keystone.example.com:5000"},
+			wantLAN:      true,
+		},
+		{
+			name:         "swift LAN auth_url with explicit allow_lan false",
+			kind:         domain.ProviderSwift,
+			cfg:          map[string]string{"auth_url": "http://127.0.0.1:5000/v3", "allow_lan": "false"},
+			wantContains: []string{"127.0.0.1:5000"},
+			wantLAN:      false,
+		},
+		{
+			name:      "swift missing auth_url and storage_url returns empty even with stray keys",
+			kind:      domain.ProviderSwift,
+			cfg:       map[string]string{"url": "http://127.0.0.1:8080", "endpoint": "http://192.168.1.10:8080", "allow_lan": "true"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name: "hidrive default hosts",
+			kind: domain.ProviderHiDrive,
+			cfg:  nil,
+			wantContains: []string{
+				"api.hidrive.strato.com:443",
+				"my.hidrive.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "hidrive custom api_base_url and token_url LAN isolates from public hosts",
+			kind: domain.ProviderHiDrive,
+			cfg: map[string]string{
+				"api_base_url": "http://127.0.0.1:19901/2.1",
+				"token_url":    "https://auth.hidrive.local:8443/oauth2/token",
+			},
+			wantContains: []string{
+				"127.0.0.1:19901",
+				"auth.hidrive.local:8443",
+			},
+			wantNotContains: []string{
+				"api.hidrive.strato.com:443",
+				"my.hidrive.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "hidrive custom public proxy keeps defaults with allowLAN false",
+			kind: domain.ProviderHiDrive,
+			cfg: map[string]string{
+				"api_base_url": "https://hidrive-proxy.example.com:8443/2.1",
+			},
+			wantContains: []string{
+				"api.hidrive.strato.com:443",
+				"my.hidrive.com:443",
+				"hidrive-proxy.example.com:8443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "opendrive default hosts",
+			kind: domain.ProviderOpenDrive,
+			cfg:  nil,
+			wantContains: []string{
+				"dev.opendrive.com:443",
+				"*.opendrive.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name: "opendrive custom api_base_url LAN isolates from public wildcards",
+			kind: domain.ProviderOpenDrive,
+			cfg:  map[string]string{"api_base_url": "http://127.0.0.1:19911/api/v1"},
+			wantContains: []string{
+				"127.0.0.1:19911",
+			},
+			wantNotContains: []string{
+				"dev.opendrive.com:443",
+				"*.opendrive.com:443",
+			},
+			wantLAN: true,
+		},
+		{
+			name: "opendrive custom public proxy keeps defaults with allowLAN false",
+			kind: domain.ProviderOpenDrive,
+			cfg:  map[string]string{"api_base_url": "https://od-proxy.example.com/api/v1"},
+			wantContains: []string{
+				"dev.opendrive.com:443",
+				"*.opendrive.com:443",
+				"od-proxy.example.com:443",
+			},
+			wantLAN: false,
+		},
+		{
+			name:         "http public https default port 443",
+			kind:         domain.ProviderHTTP,
+			cfg:          map[string]string{"url": "https://mirror.example.org/files/"},
+			wantContains: []string{"mirror.example.org:443"},
+			wantLAN:      false,
+		},
+		{
+			name:         "http public http default port 80",
+			kind:         domain.ProviderHTTP,
+			cfg:          map[string]string{"url": "http://mirror.example.org/files/"},
+			wantContains: []string{"mirror.example.org:80"},
+			wantLAN:      false,
+		},
+		{
+			name:         "http LAN custom port",
+			kind:         domain.ProviderHTTP,
+			cfg:          map[string]string{"url": "http://192.168.1.50:8080/mirror/"},
+			wantContains: []string{"192.168.1.50:8080"},
+			wantLAN:      true,
+		},
+		{
+			name:         "http LAN explicit allow_lan false",
+			kind:         domain.ProviderHTTP,
+			cfg:          map[string]string{"url": "http://192.168.1.50/mirror/", "allow_lan": "false"},
+			wantContains: []string{"192.168.1.50:80"},
+			wantLAN:      false,
+		},
+		{
+			name:         "http public explicit allow_lan true",
+			kind:         domain.ProviderHTTP,
+			cfg:          map[string]string{"url": "https://mirror.example.org/files/", "allow_lan": "true"},
+			wantContains: []string{"mirror.example.org:443"},
+			wantLAN:      true,
+		},
+		{
+			name:      "http missing url ignores stray keys",
+			kind:      domain.ProviderHTTP,
+			cfg:       map[string]string{"base_url": "http://127.0.0.1:8080", "endpoint": "http://192.168.1.50:8080", "allow_lan": "true"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
+			name:      "http rejects non-http scheme",
+			kind:      domain.ProviderHTTP,
+			cfg:       map[string]string{"url": "ftp://mirror.example.org/files/"},
+			wantEmpty: true,
+			wantLAN:   false,
+		},
+		{
 			name:      "unknown provider kind returns empty",
 			kind:      domain.ProviderKind("unknown"),
 			cfg:       nil,
@@ -1257,6 +1436,12 @@ func TestProviderDefaultHosts(t *testing.T) {
 			{domain.ProviderMega, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
 			{domain.ProviderPCloud, map[string]string{"url": "http://127.0.0.1:1234", "api_base_url": "http://127.0.0.1:1235", "token_url": "http://127.0.0.1:1236"}},
 			{domain.ProviderBox, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235"}},
+			{domain.ProviderHiDrive, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235", "endpoint": "http://192.168.1.50:9000", "allow_lan": "true"}},
+			{domain.ProviderOpenDrive, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235", "token_url": "http://127.0.0.1:1236", "allow_lan": "true"}},
+			{domain.ProviderSwift, map[string]string{"url": "http://127.0.0.1:1234", "base_url": "http://127.0.0.1:1235", "endpoint": "http://192.168.1.50:9000", "allow_lan": "true"}},
+			{domain.ProviderHTTP, map[string]string{"base_url": "http://127.0.0.1:1235", "endpoint": "http://192.168.1.50:9000", "host": "127.0.0.1", "allow_lan": "true"}},
+			{domain.ProviderUnion, map[string]string{"url": "http://127.0.0.1:1234", "allow_lan": "true"}},
+			{domain.ProviderCompress, map[string]string{"url": "http://127.0.0.1:1234", "allow_lan": "true"}},
 			{domain.ProviderOneDrive, map[string]string{"allow_lan": "true"}},
 		}
 		for _, tc := range cases {
@@ -1302,6 +1487,19 @@ func TestProviderDefaultHosts(t *testing.T) {
 		})
 		if len(hosts) != 1 || hosts[0] != "storage.yandexcloud.net:443" {
 			t.Fatalf("hosts = %v, want [storage.yandexcloud.net:443]", hosts)
+		}
+	})
+
+	t.Run("Swift deduplicates identical auth_url and storage_url hosts", func(t *testing.T) {
+		hosts, allowLAN := ProviderDefaultHosts(domain.ProviderSwift, map[string]string{
+			"auth_url":    "https://swift.example.com/auth/v1.0",
+			"storage_url": "https://swift.example.com/v1/AUTH_1",
+		})
+		if allowLAN {
+			t.Fatalf("allowLAN = true, want false")
+		}
+		if len(hosts) != 1 || hosts[0] != "swift.example.com:443" {
+			t.Fatalf("hosts = %v, want [swift.example.com:443]", hosts)
 		}
 	})
 
@@ -1351,5 +1549,399 @@ func TestIsLocalInterfaceIPFailClosed(t *testing.T) {
 		if isLocalInterfaceIP(addr) {
 			t.Errorf("isLocalInterfaceIP(%s) = true on error, want false for public IP", raw)
 		}
+	}
+}
+
+func TestNetGuardIPv6ZoneIDRejected(t *testing.T) {
+	t.Run("resolveIPs and checkIPAllowed reject zoned literals and DNS results", func(t *testing.T) {
+		ng, err := NewNetGuard("", nil)
+		if err != nil {
+			t.Fatalf("NewNetGuard: %v", err)
+		}
+		defer ng.Close()
+
+		zonedLiterals := []string{
+			"64:ff9b::169.254.169.254%eth0",
+			"fd00::1%eth0",
+			"fe80::1%eth0",
+			"::ffff:169.254.169.254%eth0",
+		}
+		for _, lit := range zonedLiterals {
+			if _, err := ng.resolveIPs(context.Background(), lit); !errors.Is(err, domain.ErrNetGuardBlocked) {
+				t.Errorf("resolveIPs(%q) err = %v, want ErrNetGuardBlocked", lit, err)
+			}
+			addr := netip.MustParseAddr(lit)
+			if reason := ng.checkIPAllowed(addr, 80, true); reason == "" {
+				t.Errorf("checkIPAllowed(%q, allowLAN=true) allowed zoned IP, want block reason", lit)
+			}
+		}
+
+		// DNS response carrying a zone ID must also be rejected.
+		ng.lookupIP = func(ctx context.Context, h string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("64:ff9b::169.254.169.254"), Zone: "eth0"}}, nil
+		}
+		if _, err := ng.resolveIPs(context.Background(), "zoned.example.com"); !errors.Is(err, domain.ErrNetGuardBlocked) {
+			t.Errorf("resolveIPs(zoned DNS) err = %v, want ErrNetGuardBlocked", err)
+		}
+
+		// End-to-end DialContext blocks zoned literals even when allowlisted with allowLAN=true.
+		ng.SyncEndpointRules("ep-zone", []string{"[64:ff9b::169.254.169.254%eth0]:80", "[fd00::1%eth0]:80"}, true)
+		for _, dialAddr := range []string{"[64:ff9b::169.254.169.254%eth0]:80", "[fd00::1%eth0]:80"} {
+			conn, err := ng.DialContext(context.Background(), "ep-zone", "tcp", dialAddr)
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("DialContext(%q) succeeded, want ErrNetGuardBlocked", dialAddr)
+			}
+			if !errors.Is(err, domain.ErrNetGuardBlocked) {
+				t.Errorf("DialContext(%q) err = %v, want ErrNetGuardBlocked", dialAddr, err)
+			}
+		}
+	})
+
+	t.Run("isSelfAddr and isLocalInterfaceIP strip IPv6 zones", func(t *testing.T) {
+		ng, err := NewNetGuard("", nil)
+		if err != nil {
+			t.Fatalf("NewNetGuard: %v", err)
+		}
+		defer ng.Close()
+
+		ng.SetSelfAddr("[fd00::1%eth0]:8787")
+		if !ng.isSelfAddr(netip.MustParseAddr("fd00::1%eth0"), 8787) {
+			t.Errorf("isSelfAddr(%q) = false, want true", "fd00::1%eth0")
+		}
+		if !ng.isSelfAddr(netip.MustParseAddr("fd00::1"), 8787) {
+			t.Error("isSelfAddr(fd00::1) = false, want true")
+		}
+
+		orig := listInterfaceAddrs
+		listInterfaceAddrs = func() ([]net.Addr, error) {
+			return []net.Addr{
+				&net.IPAddr{IP: net.ParseIP("fd00::42")},
+			}, nil
+		}
+		defer func() { listInterfaceAddrs = orig }()
+
+		if !isLocalInterfaceIP(netip.MustParseAddr("fd00::42%eth0")) {
+			t.Errorf("isLocalInterfaceIP(%q) = false, want true", "fd00::42%eth0")
+		}
+	})
+}
+
+func TestNetGuardOpenDriveAuditPathRedaction(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "/api/v1/folder/list.json/SECRET_SID_123/folder_0",
+			want: "/api/v1/folder/list.json/[REDACTED]/folder_0",
+		},
+		{
+			in:   "/folder/list.json/SECRET_SID_123/0?extra=1",
+			want: "/folder/list.json/[REDACTED]/0",
+		},
+		{
+			in:   "/api/v1/file.json/SECRET_SID_456/file_99",
+			want: "/api/v1/file.json/[REDACTED]/file_99",
+		},
+		{
+			in:   "/API/V1/FILE.JSON/SECRET_SID_789/file_1#frag",
+			want: "/API/V1/FILE.JSON/[REDACTED]/file_1",
+		},
+		{
+			in:   "/api/v1/download/file.json/file_99?session_id=SECRET_QS",
+			want: "/api/v1/download/file.json/file_99",
+		},
+	}
+	for _, tc := range cases {
+		if got := sanitizeAuditPath(tc.in); got != tc.want {
+			t.Errorf("sanitizeAuditPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify live HTTP traffic never persists OpenDrive session IDs to network.log, RecentLogs, or SSE bus.
+	logPath := filepath.Join(t.TempDir(), "network.log")
+	bus := events.NewBus(32)
+	subCh, unsub := bus.Subscribe(16, 0)
+	defer unsub()
+
+	ng, err := NewNetGuard(logPath, bus)
+	if err != nil {
+		t.Fatalf("NewNetGuard: %v", err)
+	}
+	defer ng.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	ng.SyncEndpointRules("ep-od", []string{srv.Listener.Addr().String()}, true)
+	client := ng.HTTPClient("ep-od", 5*time.Second, nil)
+
+	const sidFolder = "LIVE_OD_SESSION_FOLDER_SECRET"
+	const sidFile = "LIVE_OD_SESSION_FILE_SECRET"
+	for _, path := range []string{
+		"/api/v1/folder/list.json/" + sidFolder + "/0",
+		"/api/v1/file.json/" + sidFile + "/file_42",
+	} {
+		resp, err := client.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", path, err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile network.log: %v", err)
+	}
+	logText := string(rawLog)
+	for _, secret := range []string{sidFolder, sidFile} {
+		if strings.Contains(logText, secret) {
+			t.Fatalf("network.log leaked OpenDrive session_id %q:\n%s", secret, logText)
+		}
+	}
+	if !strings.Contains(logText, "/api/v1/folder/list.json/[REDACTED]/0") ||
+		!strings.Contains(logText, "/api/v1/file.json/[REDACTED]/file_42") {
+		t.Fatalf("network.log missing redacted OpenDrive paths:\n%s", logText)
+	}
+
+	recent := ng.RecentLogs(10, "")
+	for _, e := range recent {
+		if strings.Contains(e.Path, sidFolder) || strings.Contains(e.Path, sidFile) {
+			t.Fatalf("RecentLogs leaked OpenDrive session_id: %+v", e)
+		}
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case ev := <-subCh:
+			entry, ok := ev.Payload.(domain.NetAuditEntry)
+			if !ok {
+				t.Fatalf("unexpected bus payload type %T", ev.Payload)
+			}
+			if strings.Contains(entry.Path, sidFolder) || strings.Contains(entry.Path, sidFile) {
+				t.Fatalf("SSE netguard.entry leaked OpenDrive session_id: %+v", entry)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for SSE netguard.entry #%d", i)
+		}
+	}
+}
+
+func TestNetGuardCrossOriginSwiftHeadersAndPost307Redirect(t *testing.T) {
+	t.Run("cross-origin redirect strips Swift and API credential headers", func(t *testing.T) {
+		var receivedHeaders http.Header
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			receivedHeaders = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/object", http.StatusFound)
+		}))
+		defer origin.Close()
+
+		ng, err := NewNetGuard("", nil)
+		if err != nil {
+			t.Fatalf("NewNetGuard: %v", err)
+		}
+		defer ng.Close()
+		ng.SyncEndpointRules("ep-swift", []string{
+			origin.Listener.Addr().String(),
+			target.Listener.Addr().String(),
+		}, true)
+
+		sensitive := []string{
+			"Authorization",
+			"Cookie",
+			"Proxy-Authorization",
+			"X-Amz-Security-Token",
+			"X-Auth-Token",
+			"X-Storage-Token",
+			"X-Auth-User",
+			"X-Auth-Key",
+			"X-Subject-Token",
+			"X-Api-Key",
+		}
+		req, err := http.NewRequest(http.MethodGet, origin.URL+"/start", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		for _, h := range sensitive {
+			req.Header.Set(h, "SECRET_"+h)
+		}
+		req.Header.Set("X-Safe-Header", "preserved")
+
+		resp, err := ng.HTTPClient("ep-swift", 5*time.Second, nil).Do(req)
+		if err != nil {
+			t.Fatalf("cross-origin GET redirect failed: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		for _, h := range sensitive {
+			if got := receivedHeaders.Get(h); got != "" {
+				t.Errorf("header %s leaked on cross-origin redirect: got %q", h, got)
+			}
+		}
+		if got := receivedHeaders.Get("X-Safe-Header"); got != "preserved" {
+			t.Errorf("X-Safe-Header = %q, want preserved", got)
+		}
+	})
+
+	t.Run("cross-origin 307 and 308 non-GET/HEAD redirects blocked", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			method string
+			code   int
+		}{
+			{name: "307 POST", method: http.MethodPost, code: http.StatusTemporaryRedirect},
+			{name: "308 PUT", method: http.MethodPut, code: http.StatusPermanentRedirect},
+			{name: "307 DELETE", method: http.MethodDelete, code: http.StatusTemporaryRedirect},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				targetHit := false
+				target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					targetHit = true
+					w.WriteHeader(http.StatusOK)
+				}))
+				defer target.Close()
+
+				origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, target.URL+"/steal-body", tc.code)
+				}))
+				defer origin.Close()
+
+				ng, err := NewNetGuard("", nil)
+				if err != nil {
+					t.Fatalf("NewNetGuard: %v", err)
+				}
+				defer ng.Close()
+				ng.SyncEndpointRules("ep-307", []string{
+					origin.Listener.Addr().String(),
+					target.Listener.Addr().String(),
+				}, true)
+
+				req, err := http.NewRequest(tc.method, origin.URL+"/login", strings.NewReader(`{"password":"secret"}`))
+				if err != nil {
+					t.Fatalf("NewRequest: %v", err)
+				}
+				resp, err := ng.HTTPClient("ep-307", 5*time.Second, nil).Do(req)
+				if err == nil {
+					_ = resp.Body.Close()
+					t.Fatalf("expected cross-origin %s %d redirect to be blocked", tc.method, tc.code)
+				}
+				if !errors.Is(err, domain.ErrNetGuardBlocked) {
+					t.Errorf("err = %v, want ErrNetGuardBlocked", err)
+				}
+				if targetHit {
+					t.Fatal("cross-origin redirect target received replayed non-GET/HEAD request")
+				}
+			})
+		}
+	})
+
+	t.Run("same-origin 307 POST and cross-origin 307 HEAD still allowed", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/old" {
+				http.Redirect(w, r, srv.URL+"/new", http.StatusTemporaryRedirect)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		headTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Auth-Token") != "" {
+				t.Errorf("X-Auth-Token leaked on cross-origin HEAD redirect")
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer headTarget.Close()
+
+		headOrigin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, headTarget.URL+"/head", http.StatusTemporaryRedirect)
+		}))
+		defer headOrigin.Close()
+
+		ng, err := NewNetGuard("", nil)
+		if err != nil {
+			t.Fatalf("NewNetGuard: %v", err)
+		}
+		defer ng.Close()
+		ng.SyncEndpointRules("ep-ok", []string{
+			srv.Listener.Addr().String(),
+			headOrigin.Listener.Addr().String(),
+			headTarget.Listener.Addr().String(),
+		}, true)
+
+		c := ng.HTTPClient("ep-ok", 5*time.Second, nil)
+		reqPost, _ := http.NewRequest(http.MethodPost, srv.URL+"/old", strings.NewReader("payload"))
+		resp, err := c.Do(reqPost)
+		if err != nil {
+			t.Fatalf("same-origin 307 POST failed: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		reqHead, _ := http.NewRequest(http.MethodHead, headOrigin.URL+"/start", nil)
+		reqHead.Header.Set("X-Auth-Token", "SECRET_SWIFT_TOKEN")
+		resp, err = c.Do(reqHead)
+		if err != nil {
+			t.Fatalf("cross-origin 307 HEAD failed: %v", err)
+		}
+		_ = resp.Body.Close()
+	})
+}
+
+func TestNetGuardSetRulesAndAddRuleEnforceWildcardAllowLANFalse(t *testing.T) {
+	ng, err := NewNetGuard("", nil)
+	if err != nil {
+		t.Fatalf("NewNetGuard: %v", err)
+	}
+	defer ng.Close()
+
+	ng.SetRules([]domain.NetGuardRule{
+		{ID: "r-pub-wild", EndpointID: "ep1", HostPattern: "*.example.com", Ports: []int{443}, AllowLANIP: true, Enabled: true},
+		{ID: "r-pub-upper", EndpointID: "ep1", HostPattern: " *.SharePoint.COM. ", Ports: []int{443}, AllowLANIP: true, Enabled: true},
+		{ID: "r-pub-tld", EndpointID: "ep1", HostPattern: "*.com", Ports: []int{443}, AllowLANIP: true, Enabled: true},
+		{ID: "r-lan-wild", EndpointID: "ep1", HostPattern: "*.home.local", Ports: []int{443}, AllowLANIP: true, Enabled: true},
+	})
+
+	if ok, _, lan := ng.CheckHost("ep1", "api.example.com", 443); !ok || lan {
+		t.Errorf("SetRules *.example.com => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+	}
+	if ok, _, lan := ng.CheckHost("ep1", "tenant.sharepoint.com", 443); !ok || lan {
+		t.Errorf("SetRules *.SharePoint.COM. => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+	}
+	if ok, _, lan := ng.CheckHost("ep1", "evil.com", 443); !ok || lan {
+		t.Errorf("SetRules *.com => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+	}
+	if ok, _, lan := ng.CheckHost("ep1", "nas.home.local", 443); !ok || !lan {
+		t.Errorf("SetRules *.home.local => ok=%v lan=%v, want ok=true lan=true", ok, lan)
+	}
+
+	for _, r := range ng.ListRules() {
+		if r.ID == "r-pub-wild" && r.AllowLANIP {
+			t.Errorf("ListRules exposed AllowLANIP=true on %+v", r)
+		}
+	}
+
+	// AddRule insert and in-place replace must enforce the same invariant.
+	ng.AddRule(domain.NetGuardRule{ID: "r-add-pub", EndpointID: "ep2", HostPattern: "*.opendrive.com", Ports: []int{443}, AllowLANIP: true, Enabled: true})
+	if ok, _, lan := ng.CheckHost("ep2", "dev.opendrive.com", 443); !ok || lan {
+		t.Errorf("AddRule *.opendrive.com => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+	}
+
+	ng.AddRule(domain.NetGuardRule{ID: "r-add-pub", EndpointID: "ep2", HostPattern: "*.example.org", Ports: []int{443}, AllowLANIP: true, Enabled: true})
+	if ok, _, lan := ng.CheckHost("ep2", "sub.example.org", 443); !ok || lan {
+		t.Errorf("AddRule replace *.example.org => ok=%v lan=%v, want ok=true lan=false", ok, lan)
+	}
+
+	ng.AddRule(domain.NetGuardRule{ID: "r-add-lan", EndpointID: "ep2", HostPattern: "*.lan", Ports: []int{443}, AllowLANIP: true, Enabled: true})
+	if ok, _, lan := ng.CheckHost("ep2", "nas.lan", 443); !ok || !lan {
+		t.Errorf("AddRule *.lan => ok=%v lan=%v, want ok=true lan=true", ok, lan)
 	}
 }

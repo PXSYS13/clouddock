@@ -2,7 +2,7 @@ package dedup
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- secondary non-cryptographic ETag compatibility checksum; SHA-256 enforces integrity
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -444,7 +444,7 @@ func (e *Engine) applyCopyAction(
 	}
 
 	h256 := sha256.New()
-	hmd5 := md5.New()
+	hmd5 := md5.New() // #nosec G401 -- secondary cloud ETag checksum alongside SHA-256
 	tee := io.TeeReader(rc, io.MultiWriter(h256, hmd5))
 
 	putEntry, err := dstProv.Put(ctx, dstPath, tee, srcEntry.Size, provider.PutOptions{

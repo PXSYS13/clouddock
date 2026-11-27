@@ -2,7 +2,7 @@ package replicator
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- secondary non-cryptographic ETag compatibility checksum; SHA-256 enforces integrity
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -693,6 +693,7 @@ func (e *Engine) uploadSpooledToTarget(
 	}
 
 	putEntry, putErr := func() (domain.Entry, error) {
+		// #nosec G304 -- spoolPath created internally via os.CreateTemp
 		f, err := os.Open(spoolPath)
 		if err != nil {
 			return domain.Entry{}, fmt.Errorf("open spool file: %w", err)
@@ -809,7 +810,7 @@ func spoolSourceFile(
 	}()
 
 	h256 := sha256.New()
-	hmd5 := md5.New()
+	hmd5 := md5.New() // #nosec G401 -- secondary cloud ETag checksum alongside SHA-256
 	var n int64
 	var copyErr error
 	func() {

@@ -13,22 +13,28 @@ var inlineURLQueryRE = regexp.MustCompile(`(https?://[^\s"'<>?#]+)\?[^\s"'<>#]+`
 // and userinfo from its URL so secret parameters (e.g. Azure SAS sig=, MEGA sid=)
 // never leak into SQLite, API responses, logs, or SSE events, while preserving Unwrap().
 func SanitizeURLError(err error) error {
+	clean, _ := sanitizeURLError(err)
+	return clean
+}
+
+func sanitizeURLError(err error) (error, bool) {
 	if err == nil {
-		return nil
+		return nil, false
 	}
 	var ue *url.Error
 	if !errors.As(err, &ue) || ue == nil {
-		return err
+		return err, false
 	}
 	sanitizedURL := ScrubURLString(ue.URL)
-	if sanitizedURL == ue.URL {
-		return err
+	sanitizedInner, innerChanged := sanitizeURLError(ue.Err)
+	if sanitizedURL == ue.URL && !innerChanged {
+		return err, false
 	}
 	return &url.Error{
 		Op:  ue.Op,
 		URL: sanitizedURL,
-		Err: SanitizeURLError(ue.Err),
-	}
+		Err: sanitizedInner,
+	}, true
 }
 
 // ScrubURLString removes credentials, query strings, and fragments from a single URL.

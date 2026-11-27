@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -473,8 +474,8 @@ func (p *Provider) Quota(ctx context.Context) (domain.Quota, error) {
 	if err != nil {
 		return domain.Quota{}, mapMegaError("quota", err)
 	}
-	total := int64(q.Mstrg)
-	used := int64(q.Cstrg)
+	total := clampUint64ToInt64(q.Mstrg)
+	used := clampUint64ToInt64(q.Cstrg)
 	if used < 0 {
 		used = 0
 	}
@@ -491,6 +492,13 @@ func (p *Provider) Quota(ctx context.Context) (domain.Quota, error) {
 		FreeBytes:  free,
 		UpdatedAt:  p.nowFunc().UTC(),
 	}, nil
+}
+
+func clampUint64ToInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
 }
 
 func (p *Provider) Stat(ctx context.Context, relPath string) (domain.Entry, error) {

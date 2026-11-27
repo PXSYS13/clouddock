@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/store"
+	"github.com/PXSYS13/clouddock/internal/versions"
 )
 
 // Service defines the application backend contract consumed by the HTTP API layer.
@@ -66,6 +69,50 @@ type Service interface {
 	UpdateSettings(ctx context.Context, req AppSettingsUpdateRequest) (AppSettingsResponse, error)
 	StartOAuth(ctx context.Context, kind domain.ProviderKind, req OAuthStartAPIRequest) (OAuthStartAPIResponse, error)
 	CompleteOAuthCallback(ctx context.Context, state, code string) (OAuthCallbackResult, error)
+
+	SearchFiles(ctx context.Context, q store.SearchQuery) (store.SearchResult, error)
+	ListEndpointVersions(ctx context.Context, id, prefix string) ([]versions.VersionGroup, error)
+	RestoreEndpointVersion(ctx context.Context, id string, req VersionRestoreRequest) (domain.Entry, error)
+	PruneEndpointVersions(ctx context.Context, id string, req VersionPruneRequest) (versions.PruneResult, error)
+	ExportConfig(ctx context.Context, passphrase string) (ConfigExportResponse, error)
+	ImportConfig(ctx context.Context, req ConfigImportRequest) (ConfigImportResponse, error)
+}
+
+type VersionRestoreRequest struct {
+	Prefix          string `json:"prefix,omitempty"`
+	VersionPath     string `json:"version_path"`
+	TargetPath      string `json:"target_path,omitempty"`
+	PreserveCurrent *bool  `json:"preserve_current,omitempty"`
+}
+
+type VersionPruneRequest struct {
+	Prefix   string `json:"prefix,omitempty"`
+	KeepLast int    `json:"keep_last"`
+	KeepDays int    `json:"keep_days"`
+	DryRun   bool   `json:"dry_run"`
+}
+
+type ConfigExportRequest struct {
+	Passphrase string `json:"passphrase"`
+}
+
+type ConfigExportResponse struct {
+	Filename string          `json:"filename"`
+	Bundle   json.RawMessage `json:"bundle"`
+}
+
+type ConfigImportRequest struct {
+	Passphrase string          `json:"passphrase"`
+	Bundle     json.RawMessage `json:"bundle"`
+	Overwrite  bool            `json:"overwrite,omitempty"`
+}
+
+type ConfigImportResponse struct {
+	EndpointsImported int `json:"endpoints_imported"`
+	PinnedImported    int `json:"pinned_imported"`
+	JobsImported      int `json:"jobs_imported"`
+	RulesImported     int `json:"rules_imported"`
+	SettingsImported  int `json:"settings_imported"`
 }
 
 type AppSettingsResponse struct {

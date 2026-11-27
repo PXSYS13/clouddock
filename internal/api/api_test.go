@@ -15,6 +15,8 @@ import (
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/events"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/store"
+	"github.com/PXSYS13/clouddock/internal/versions"
 )
 
 type fakeService struct {
@@ -28,6 +30,7 @@ type fakeService struct {
 	lastProbeLAN   bool
 	lastBrowsePath string
 	lastFSPath     string
+	lastSearch     store.SearchQuery
 }
 
 func (f *fakeService) Health(context.Context) HealthResponse {
@@ -342,6 +345,90 @@ func (f *fakeService) CompleteOAuthCallback(_ context.Context, state, code strin
 		return OAuthCallbackResult{}, domain.ErrInvalidInput
 	}
 	return OAuthCallbackResult{EndpointID: "ep-oauth-1", Kind: domain.ProviderOneDrive, HasRefreshToken: true}, nil
+}
+
+func (f *fakeService) SearchFiles(_ context.Context, q store.SearchQuery) (store.SearchResult, error) {
+	f.lastSearch = q
+	if f.err != nil {
+		return store.SearchResult{}, f.err
+	}
+	return store.SearchResult{
+		Hits: []store.SearchHit{{
+			FileIndexID:  1,
+			EndpointID:   "ep-1",
+			EndpointName: "NAS",
+			ProviderKind: domain.ProviderSFTP,
+			Path:         "docs/report.pdf",
+			Name:         "report.pdf",
+			Size:         1024,
+		}},
+		TotalCount: 1,
+		Limit:      q.Limit,
+		Offset:     q.Offset,
+	}, nil
+}
+
+func (f *fakeService) ListEndpointVersions(_ context.Context, _, _ string) ([]versions.VersionGroup, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return []versions.VersionGroup{{
+		OriginalPath: "docs/report.pdf",
+		Versions: []versions.VersionEntry{{
+			VersionPath:  ".clouddock_versions/20261127-100000.000/docs/report.pdf",
+			OriginalPath: "docs/report.pdf",
+			Stamp:        "20261127-100000.000",
+			Size:         512,
+		}},
+	}}, nil
+}
+
+func (f *fakeService) RestoreEndpointVersion(_ context.Context, _ string, req VersionRestoreRequest) (domain.Entry, error) {
+	if f.err != nil {
+		return domain.Entry{}, f.err
+	}
+	target := req.TargetPath
+	if target == "" {
+		target = "docs/report.pdf"
+	}
+	return domain.Entry{Path: target, Name: "report.pdf", Size: 512}, nil
+}
+
+func (f *fakeService) PruneEndpointVersions(_ context.Context, _ string, req VersionPruneRequest) (versions.PruneResult, error) {
+	if f.err != nil {
+		return versions.PruneResult{}, f.err
+	}
+	return versions.PruneResult{
+		DryRun:       req.DryRun,
+		Inspected:    3,
+		Kept:         2,
+		Deleted:      1,
+		FreedBytes:   512,
+		DeletedPaths: []string{".clouddock_versions/20261101-100000.000/docs/report.pdf"},
+	}, nil
+}
+
+func (f *fakeService) ExportConfig(_ context.Context, _ string) (ConfigExportResponse, error) {
+	if f.err != nil {
+		return ConfigExportResponse{}, f.err
+	}
+	return ConfigExportResponse{
+		Filename: "clouddock-backup-test.cdbackup",
+		Bundle:   json.RawMessage(`{"magic":"clouddock-backup-v1"}`),
+	}, nil
+}
+
+func (f *fakeService) ImportConfig(_ context.Context, _ ConfigImportRequest) (ConfigImportResponse, error) {
+	if f.err != nil {
+		return ConfigImportResponse{}, f.err
+	}
+	return ConfigImportResponse{
+		EndpointsImported: 2,
+		PinnedImported:    1,
+		JobsImported:      1,
+		RulesImported:     3,
+		SettingsImported:  2,
+	}, nil
 }
 
 func newTestAPIRequest(method, path string, body string) *http.Request {
@@ -768,5 +855,100 @@ func TestAPI_PresetsSettingsAndOAuthRoutes(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/#/storages?oauth=error&reason=denied" {
 		t.Fatalf("unexpected error redirect: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestV03Endpoints_SearchVersionsAndConfigBackup(t *testing.T) {
+	t.Parallel()
+
+	svc := &fakeService{}
+	bus := events.NewBus(8)
+	h := NewHandler(svc, bus, nil, ServerConfig{
+		AllowedHosts: []string{"127.0.0.1:8090"},
+		BootToken:    "test-boot-token",
+	})
+
+	doReq := func(method, target, body string) *httptest.ResponseRecorder {
+		var r *http.Request
+		if body != "" {
+			r = httptest.NewRequest(method, target, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-CloudDock-UI", "1")
+		} else {
+			r = httptest.NewRequest(method, target, nil)
+		}
+		r.Host = "127.0.0.1:8090"
+		r.Header.Set("X-CloudDock-Token", "test-boot-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// 1. GET /api/v1/search (both comma-separated and repeated endpoint_id params, deduplicated)
+	rec := doReq(http.MethodGet, "/api/v1/search?q=report&endpoint_id=ep-1,ep-2&endpoint_id=ep-3&endpoint_id=ep-1&ext=.pdf&min_size=100&only_files=true&sort=size&order=desc&limit=25&offset=5", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/search status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.lastSearch.Query != "report" || len(svc.lastSearch.EndpointIDs) != 3 ||
+		svc.lastSearch.EndpointIDs[0] != "ep-1" || svc.lastSearch.EndpointIDs[1] != "ep-2" || svc.lastSearch.EndpointIDs[2] != "ep-3" ||
+		svc.lastSearch.Ext != ".pdf" ||
+		svc.lastSearch.MinSize != 100 || !svc.lastSearch.OnlyFiles || svc.lastSearch.SortBy != "size" ||
+		!svc.lastSearch.SortDesc || svc.lastSearch.Limit != 25 || svc.lastSearch.Offset != 5 {
+		t.Fatalf("unexpected parsed SearchQuery: %+v", svc.lastSearch)
+	}
+
+	// Exceeding 200 endpoint_id filters -> 400
+	manyEPs := make([]string, 201)
+	for i := range manyEPs {
+		manyEPs[i] = fmt.Sprintf("ep-%d", i)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/search?endpoint_id="+strings.Join(manyEPs, ","), ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("201 endpoint_ids status = %d, want 400", rec.Code)
+	}
+
+	// Invalid search query params -> 400
+	if rec := doReq(http.MethodGet, "/api/v1/search?order=sideways", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid order status = %d, want 400", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/search?min_size=-5", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative min_size status = %d, want 400", rec.Code)
+	}
+
+	// 2. GET /api/v1/endpoints/{id}/versions
+	rec = doReq(http.MethodGet, "/api/v1/endpoints/ep-1/versions?prefix=docs", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "20261127-100000.000") {
+		t.Fatalf("GET versions status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. POST /api/v1/endpoints/{id}/versions/restore
+	rec = doReq(http.MethodPost, "/api/v1/endpoints/ep-1/versions/restore", `{"version_path":".clouddock_versions/20261127-100000.000/docs/report.pdf"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "report.pdf") {
+		t.Fatalf("POST restore status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/endpoints/ep-1/versions/restore", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST restore empty version_path status=%d, want 400", rec.Code)
+	}
+
+	// 4. POST /api/v1/endpoints/{id}/versions/prune
+	rec = doReq(http.MethodPost, "/api/v1/endpoints/ep-1/versions/prune", `{"keep_last":5,"keep_days":30,"dry_run":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"dry_run":true`) {
+		t.Fatalf("POST prune status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. POST /api/v1/config/export & import
+	rec = doReq(http.MethodPost, "/api/v1/config/export", `{"passphrase":"super-strong-passphrase"}`)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), "clouddock-backup-test.cdbackup") {
+		t.Fatalf("POST export status=%d cc=%q body=%s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/config/export", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST export empty passphrase status=%d, want 400", rec.Code)
+	}
+
+	rec = doReq(http.MethodPost, "/api/v1/config/import", `{"passphrase":"super-strong-passphrase","bundle":{"magic":"clouddock-backup-v1"},"overwrite":true}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"endpoints_imported":2`) {
+		t.Fatalf("POST import status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/config/import", `{"passphrase":"abc"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST import empty bundle status=%d, want 400", rec.Code)
 	}
 }

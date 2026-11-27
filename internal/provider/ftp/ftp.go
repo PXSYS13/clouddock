@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/textproto"
 	"path"
@@ -216,20 +216,18 @@ func buildTLSConfig(host, pinnedSHA256 string) (*tls.Config, error) {
 	}
 
 	// Self-signed NAS certificates require skipping CA chain verification only
-	// when paired with explicit leaf certificate SHA-256 pinning below.
+	// when paired with explicit leaf certificate SHA-256 pinning via VerifyConnection
+	// (which also runs on resumed sessions) with session tickets disabled.
 	return &tls.Config{
-		ServerName:         host,
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if len(rawCerts) == 0 {
+		ServerName:             host,
+		MinVersion:             tls.VersionTLS12,
+		SessionTicketsDisabled: true,
+		InsecureSkipVerify:     true, // #nosec G402 -- self-signed NAS cert verified via VerifyConnection SHA-256 leaf pin
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
 				return errors.New("ftps server presented no TLS certificate")
 			}
-			leaf, parseErr := x509.ParseCertificate(rawCerts[0])
-			if parseErr != nil {
-				return fmt.Errorf("ftps invalid leaf TLS certificate: %w", parseErr)
-			}
-			sum := sha256.Sum256(leaf.Raw)
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
 			if subtle.ConstantTimeCompare(sum[:], expected) != 1 {
 				return fmt.Errorf("ftps certificate SHA-256 mismatch: got %s, expected %s",
 					hex.EncodeToString(sum[:]), hex.EncodeToString(expected))
@@ -993,9 +991,13 @@ func (p *Provider) Close() error {
 
 func ftpEntryToDomain(relPath string, fe *jftp.Entry) domain.Entry {
 	isDir := fe.Type == jftp.EntryTypeFolder
-	size := int64(fe.Size)
-	if isDir {
-		size = 0
+	var size int64
+	if !isDir {
+		if fe.Size > math.MaxInt64 {
+			size = math.MaxInt64
+		} else {
+			size = int64(fe.Size)
+		}
 	}
 	return domain.Entry{
 		Path:    relPath,

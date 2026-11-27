@@ -3,7 +3,7 @@ package gcs
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- GCS Content-MD5 protocol header alongside SHA-256 integrity verification
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -601,7 +601,7 @@ func (p *Provider) putMultipartBuffered(ctx context.Context, rel, key string, da
 		return domain.Entry{}, fmt.Errorf("%w: sha256 mismatch: got %s want %s", domain.ErrInvalidInput, shaHex, opts.ExpectedSHA256)
 	}
 
-	md5Sum := md5.Sum(data)
+	md5Sum := md5.Sum(data) // #nosec G401 -- GCS protocol Content-MD5 header alongside SHA-256
 	md5Hex := hex.EncodeToString(md5Sum[:])
 
 	contentType := sanitizeContentType(opts.ContentType)
@@ -709,7 +709,7 @@ func (p *Provider) putMultipartStreaming(ctx context.Context, rel, key string, r
 	suffix := fmt.Sprintf("\r\n--%s--\r\n", boundary)
 
 	shaHasher := sha256.New()
-	md5Hasher := md5.New()
+	md5Hasher := md5.New() // #nosec G401 -- GCS protocol Content-MD5 header alongside SHA-256
 	counter := &countingReader{r: io.TeeReader(r, io.MultiWriter(shaHasher, md5Hasher))}
 
 	pr, pw := io.Pipe()

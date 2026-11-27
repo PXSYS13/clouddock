@@ -30,11 +30,13 @@ export function renderSecurity(root, app) {
 
   const kpiHost = el('section', { className: 'kpi-grid' });
   const settingsCard = el('section', { className: 'card stack' });
+  const backupCard = el('section', { className: 'card stack' });
   const rulesCard = el('section', { className: 'card stack' });
   const logsCard = el('section', { className: 'card stack' });
 
   root.appendChild(kpiHost);
   root.appendChild(settingsCard);
+  root.appendChild(backupCard);
   root.appendChild(rulesCard);
   root.appendChild(logsCard);
 
@@ -66,6 +68,7 @@ export function renderSecurity(root, app) {
     }
   });
 
+  renderBackupCard();
   loadAll();
 
   async function loadAll() {
@@ -304,6 +307,201 @@ export function renderSecurity(root, app) {
     );
 
     settingsCard.appendChild(el('div', { className: 'btn-row' }, saveBtn));
+  }
+
+  function renderBackupCard() {
+    clear(backupCard);
+
+    const exportPassIn = el('input', {
+      className: 'input',
+      type: 'password',
+      placeholder: 'Минимум 8 символов (Argon2id + AES-256-GCM)',
+    });
+    const exportConfirmIn = el('input', {
+      className: 'input',
+      type: 'password',
+      placeholder: 'Повторите парольную фразу',
+    });
+    const exportBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary',
+        on: {
+          click: async () => {
+            const pass = exportPassIn.value;
+            const confirmPass = exportConfirmIn.value;
+            if (!pass || pass.length < 8) {
+              toast('Парольная фраза должна содержать не менее 8 символов', 'warn');
+              return;
+            }
+            if (pass !== confirmPass) {
+              toast('Парольные фразы не совпадают', 'warn');
+              return;
+            }
+
+            exportBtn.disabled = true;
+            try {
+              const res = await api.exportConfig(pass);
+              const filename = (res && res.filename) || 'clouddock-backup.cdbackup';
+              const bundleText =
+                typeof res?.bundle === 'string'
+                  ? res.bundle
+                  : JSON.stringify(res && res.bundle !== undefined ? res.bundle : res, null, 2);
+
+              const blob = new Blob([bundleText], { type: 'application/json;charset=utf-8' });
+              const objUrl = URL.createObjectURL(blob);
+              const link = el('a', {
+                href: objUrl,
+                attrs: { download: filename },
+              });
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+              window.setTimeout(() => URL.revokeObjectURL(objUrl), 10000);
+
+              exportPassIn.value = '';
+              exportConfirmIn.value = '';
+              toast(`Зашифрованный бэкап экспортирован: ${filename}`, 'ok', 6000);
+            } catch (err) {
+              toast(err.message || 'Не удалось экспортировать конфигурацию', 'danger', 6000);
+            } finally {
+              exportBtn.disabled = false;
+            }
+          },
+        },
+      },
+      icon('download', 'cd-icon-sm'),
+      'Экспортировать .cdbackup',
+    );
+
+    const importFileIn = el('input', {
+      className: 'input',
+      type: 'file',
+      attrs: { accept: '.cdbackup,.json,application/json' },
+    });
+    const importPassIn = el('input', {
+      className: 'input',
+      type: 'password',
+      placeholder: 'Парольная фраза от файла .cdbackup',
+    });
+    const overwriteCb = el('input', {
+      type: 'checkbox',
+      checked: false,
+    });
+    const importBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-cyan',
+        on: {
+          click: async () => {
+            const file = importFileIn.files && importFileIn.files[0];
+            if (!file) {
+              toast('Выберите файл резервной копии (.cdbackup)', 'warn');
+              return;
+            }
+            const passphrase = importPassIn.value;
+            if (!passphrase) {
+              toast('Введите парольную фразу для расшифровки файла бэкапа', 'warn');
+              return;
+            }
+
+            importBtn.disabled = true;
+            try {
+              const rawText = await file.text();
+              let bundle;
+              try {
+                bundle = JSON.parse(rawText);
+              } catch (_) {
+                toast('Выбранный файл не является корректным JSON (.cdbackup)', 'danger', 6000);
+                return;
+              }
+
+              const res = await api.importConfig({
+                passphrase,
+                bundle,
+                overwrite: Boolean(overwriteCb.checked),
+              });
+              const epCnt = res?.endpoints_imported || 0;
+              const pinCnt = res?.pinned_imported || 0;
+              const jobCnt = res?.jobs_imported || 0;
+              const ruleCnt = res?.rules_imported || 0;
+              const setCnt = res?.settings_imported || 0;
+
+              importPassIn.value = '';
+              importFileIn.value = '';
+              toast(
+                `Импорт завершён: хранилищ ${epCnt}, папок ПК ${pinCnt}, заданий ${jobCnt}, правил NetGuard ${ruleCnt}, настроек ${setCnt}`,
+                'ok',
+                8000,
+              );
+              loadAll();
+            } catch (err) {
+              toast(err.message || 'Не удалось импортировать конфигурацию', 'danger', 6500);
+            } finally {
+              importBtn.disabled = false;
+            }
+          },
+        },
+      },
+      icon('upload', 'cd-icon-sm'),
+      'Импортировать .cdbackup',
+    );
+
+    backupCard.appendChild(
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h2', { className: 'card-title' }, icon('archive', 'cd-icon-sm'), 'Портативный зашифрованный бэкап (.cdbackup)'),
+          el('p', {
+            className: 'card-subtitle',
+            text: 'Экспорт и перенос всех хранилищ, токенов, папок ПК, заданий, правил NetGuard и настроек с шифрованием Argon2id + AES-256-GCM',
+          }),
+        ),
+        badge('Argon2id + AES-256-GCM', 'cyan'),
+      ),
+    );
+
+    backupCard.appendChild(
+      el(
+        'div',
+        { className: 'split-grid' },
+        el(
+          'div',
+          { className: 'pinned-card' },
+          el('strong', { text: 'Экспорт конфигурации' }),
+          el('span', {
+            className: 'form-hint',
+            text: 'Все сохранённые пароли и OAuth-токены перешифровываются заданной парольной фразой в единый портативный файл.',
+          }),
+          el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Парольная фраза (от 8 символов)' }), exportPassIn),
+          el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Подтверждение парольной фразы' }), exportConfirmIn),
+          el('div', { className: 'btn-row' }, exportBtn),
+        ),
+        el(
+          'div',
+          { className: 'pinned-card' },
+          el('strong', { text: 'Импорт конфигурации' }),
+          el('span', {
+            className: 'form-hint',
+            text: 'Восстановление конфигурации на новом ПК. По умолчанию существующие записи с теми же ID пропускаются.',
+          }),
+          el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Файл бэкапа (.cdbackup)' }), importFileIn),
+          el('div', { className: 'form-field' }, el('label', { className: 'form-label', text: 'Парольная фраза' }), importPassIn),
+          el(
+            'label',
+            { className: 'checkbox-row' },
+            overwriteCb,
+            el('span', { text: 'Перезаписывать существующие хранилища/задания (overwrite)' }),
+          ),
+          el('div', { className: 'btn-row' }, importBtn),
+        ),
+      ),
+    );
   }
 
   function renderStatusCards() {

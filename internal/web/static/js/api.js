@@ -203,6 +203,21 @@ export const api = {
   updateSettings: (payload) => apiFetch('/api/v1/settings', { method: 'PATCH', body: payload }),
   startOAuth: (kind, payload) =>
     apiFetch(`/api/v1/oauth/${encodeURIComponent(kind)}/start`, { method: 'POST', body: payload }),
+
+  // Cross-Cloud Search, Version Manager & Portable Config Backup
+  searchFiles: (params = {}) => apiFetch(`/api/v1/search${qs(params)}`),
+  listEndpointVersions: async (id, prefix = '') => {
+    const res = await apiFetch(`/api/v1/endpoints/${encodeURIComponent(id)}/versions${qs({ prefix })}`);
+    return asList(res, 'groups');
+  },
+  restoreEndpointVersion: (id, payload) =>
+    apiFetch(`/api/v1/endpoints/${encodeURIComponent(id)}/versions/restore`, { method: 'POST', body: payload }),
+  pruneEndpointVersions: (id, payload) =>
+    apiFetch(`/api/v1/endpoints/${encodeURIComponent(id)}/versions/prune`, { method: 'POST', body: payload }),
+  exportConfig: (passphrase) =>
+    apiFetch('/api/v1/config/export', { method: 'POST', body: { passphrase } }),
+  importConfig: (payload) =>
+    apiFetch('/api/v1/config/import', { method: 'POST', body: payload }),
 };
 
 // Fetch-based SSE client so X-CloudDock-Token and X-CloudDock-UI are sent on every stream request.

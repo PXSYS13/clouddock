@@ -18,17 +18,22 @@ func ListSystemRoots(ctx context.Context) ([]provider.LocalRoot, error) {
 		return nil, err
 	}
 
-	buf := make([]uint16, 256)
-	n, err := windows.GetLogicalDriveStrings(uint32(len(buf)), &buf[0])
+	const initialBufLen uint32 = 256
+	buf := make([]uint16, initialBufLen)
+	n, err := windows.GetLogicalDriveStrings(initialBufLen, &buf[0])
 	if err != nil {
 		return nil, fmt.Errorf("GetLogicalDriveStrings: %w", err)
 	}
 	if n == 0 {
 		return nil, nil
 	}
-	if n > uint32(len(buf)) {
-		buf = make([]uint16, n+1)
-		n, err = windows.GetLogicalDriveStrings(uint32(len(buf)), &buf[0])
+	if n > initialBufLen {
+		if n > 1<<20 {
+			return nil, fmt.Errorf("GetLogicalDriveStrings returned oversized buffer length %d", n)
+		}
+		bufLen := n + 1
+		buf = make([]uint16, bufLen)
+		n, err = windows.GetLogicalDriveStrings(bufLen, &buf[0])
 		if err != nil {
 			return nil, fmt.Errorf("GetLogicalDriveStrings retry: %w", err)
 		}

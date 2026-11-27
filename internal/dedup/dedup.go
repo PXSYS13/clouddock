@@ -2,7 +2,7 @@ package dedup
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- secondary non-cryptographic ETag compatibility checksum; SHA-256 enforces integrity
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -371,7 +371,7 @@ func streamComputeHashes(
 	defer func() { _ = rc.Close() }()
 
 	h256 := sha256.New()
-	hmd5 := md5.New()
+	hmd5 := md5.New() // #nosec G401 -- secondary cloud ETag checksum alongside SHA-256
 	if _, err := io.Copy(io.MultiWriter(h256, hmd5), &ctxReader{ctx: ctx, r: rc}); err != nil {
 		return "", "", time.Time{}, "", err
 	}

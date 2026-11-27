@@ -75,6 +75,7 @@ func TestHandlerServesStaticAssetsAndMIME(t *testing.T) {
 		{"/js/views/dashboard.js", "text/javascript"},
 		{"/js/views/pinned.js", "text/javascript"},
 		{"/js/views/storages.js", "text/javascript"},
+		{"/js/views/search.js", "text/javascript"},
 		{"/js/views/jobs.js", "text/javascript"},
 		{"/js/views/diff.js", "text/javascript"},
 		{"/js/views/dedup.js", "text/javascript"},

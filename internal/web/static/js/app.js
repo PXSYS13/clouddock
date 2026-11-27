@@ -18,6 +18,7 @@ import {
 import { renderDashboard } from './views/dashboard.js';
 import { renderPinned } from './views/pinned.js';
 import { renderStorages } from './views/storages.js';
+import { renderSearch } from './views/search.js';
 import { renderJobs } from './views/jobs.js';
 import { renderDiff } from './views/diff.js';
 import { renderDedup } from './views/dedup.js';
@@ -44,9 +45,17 @@ const ROUTES = [
     path: '/storages',
     navLabel: 'Облака и NAS',
     title: 'Облака и NAS',
-    subtitle: 'Подключение 20 провайдеров и 26 пресетов: облака, S3, SMB/SFTP/FTPS/WebDAV/Seafile NAS и E2EE Crypt',
+    subtitle: 'Подключение 26 провайдеров и 44 пресетов: облака, S3, OpenStack Swift, NAS, HTTP-зеркала, Union Pool, Zstd Compress и E2EE Crypt',
     icon: 'cloud',
     render: renderStorages,
+  },
+  {
+    path: '/search',
+    navLabel: 'Поиск по облакам',
+    title: 'Поиск по облакам',
+    subtitle: 'Мгновенный поиск файлов по всем проиндексированным облакам и NAS с фильтрами и поддержкой кириллицы',
+    icon: 'search',
+    render: renderSearch,
   },
   {
     path: '/jobs',

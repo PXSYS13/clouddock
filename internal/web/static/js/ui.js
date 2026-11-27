@@ -188,6 +188,26 @@ const ICONS = {
     ['circle', { cx: '19', cy: '18', r: '2.5' }],
     ['path', { d: 'M7.5 11.2L16.5 6.8M7.5 12h9M7.5 12.8l9 4.4' }],
   ],
+  history: [
+    ['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }],
+    ['path', { d: 'M3 3v5h5' }],
+    ['path', { d: 'M12 7v5l3 2' }],
+  ],
+  layers: [
+    ['polygon', { points: '12 2 2 7 12 12 22 7 12 2' }],
+    ['polyline', { points: '2 17 12 22 22 17' }],
+    ['polyline', { points: '2 12 12 17 22 12' }],
+  ],
+  archive: [
+    ['rect', { x: '3', y: '4', width: '18', height: '4', rx: '1' }],
+    ['path', { d: 'M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8' }],
+    ['path', { d: 'M10 12h4' }],
+  ],
+  globe: [
+    ['circle', { cx: '12', cy: '12', r: '9' }],
+    ['path', { d: 'M3 12h18' }],
+    ['path', { d: 'M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18' }],
+  ],
 };
 
 export function icon(name, sizeClass = '') {
@@ -335,6 +355,12 @@ export function providerLabel(kind) {
     gcs: 'Google Cloud Storage (GCS)',
     seafile: 'Seafile (Self-Hosted NAS)',
     koofr: 'Koofr',
+    swift: 'OpenStack Swift (Selectel / OVH / Rackspace)',
+    hidrive: 'STRATO HiDrive (REST API)',
+    opendrive: 'OpenDrive (Cloud Storage)',
+    http: 'HTTP / HTTPS Зеркало (только чтение)',
+    union: 'Мульти-облачный пул (Union Pool)',
+    compress: 'Zstd-сжатие на лету (Compress Container)',
     crypt: 'E2EE Шифрованный контейнер (Crypt)',
   };
   return map[kind] || kind || 'Неизвестно';
@@ -481,7 +507,11 @@ export function openModal({ title, body, footer, wide = false, onClose = null })
     return;
   }
 
+  const prevOnClose = activeOnClose;
   activeOnClose = onClose;
+  if (typeof prevOnClose === 'function') {
+    prevOnClose();
+  }
   titleEl.textContent = title || '';
   clear(bodyEl);
   clear(footerEl);

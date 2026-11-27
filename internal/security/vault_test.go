@@ -584,8 +584,8 @@ func TestNewPinnedTLSConfig(t *testing.T) {
 		}
 
 		// Direct check when peer presents no certificates.
-		if err := badCfg.VerifyPeerCertificate(nil, nil); err == nil {
-			t.Error("expected error when rawCerts is empty")
+		if err := badCfg.VerifyConnection(tls.ConnectionState{}); err == nil {
+			t.Error("expected error when PeerCertificates is empty")
 		}
 	})
 }

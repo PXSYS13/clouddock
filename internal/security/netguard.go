@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,7 +61,15 @@ var (
 		"Cookie",
 		"Proxy-Authorization",
 		"X-Amz-Security-Token",
+		"X-Auth-Token",
+		"X-Storage-Token",
+		"X-Auth-User",
+		"X-Auth-Key",
+		"X-Subject-Token",
+		"X-Api-Key",
 	}
+
+	openDriveSessionPathRE = regexp.MustCompile(`(?i)(/(?:folder/list|file)\.json/)([^/]+)/`)
 )
 
 // NetGuard enforces default-deny outbound host/port/IP allowlists, single-lookup
@@ -154,26 +164,34 @@ func (g *NetGuard) SetSelfAddr(addr string) {
 	g.selfHost = normHost
 	g.selfPort = port
 	if ip, err := netip.ParseAddr(normHost); err == nil {
-		g.selfIP = ip.Unmap()
+		g.selfIP = ip.Unmap().WithZone("")
 	} else {
 		g.selfIP = netip.Addr{}
 	}
 }
 
-// SetRules replaces the active rule list with a defensive copy of rules.
+// SetRules replaces the active rule list with a defensive, sanitized copy of rules.
 func (g *NetGuard) SetRules(rules []domain.NetGuardRule) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	g.rules = cloneRules(rules)
+	if len(rules) == 0 {
+		g.rules = nil
+		return
+	}
+	sanitized := make([]domain.NetGuardRule, len(rules))
+	for i := range rules {
+		sanitized[i] = sanitizeRule(rules[i])
+	}
+	g.rules = sanitized
 }
 
-// AddRule inserts a rule or replaces an existing rule sharing the same non-empty ID.
+// AddRule inserts a sanitized rule or replaces an existing rule sharing the same non-empty ID.
 func (g *NetGuard) AddRule(rule domain.NetGuardRule) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	cp := cloneRule(rule)
+	cp := sanitizeRule(rule)
 	if cp.ID != "" {
 		for i := range g.rules {
 			if g.rules[i].ID == cp.ID {
@@ -217,7 +235,7 @@ func (g *NetGuard) SyncEndpointRules(endpointID string, hosts []string, allowLAN
 			continue
 		}
 		ruleAllowLAN := allowLAN
-		if ruleAllowLAN && strings.HasPrefix(pattern, "*.") && !isLANHost(strings.TrimPrefix(pattern, "*.")) {
+		if ruleAllowLAN && isNonLANWildcard(pattern) {
 			ruleAllowLAN = false
 		}
 		kept = append(kept, domain.NetGuardRule{
@@ -375,7 +393,11 @@ func (g *NetGuard) dialContext(ctx context.Context, endpointID, network, addr st
 	// Single DNS lookup (or direct IP parse) followed by strict IP pinning.
 	ips, err := g.resolveIPs(ctx, normHost)
 	if err != nil || len(ips) == 0 {
-		recordBlock(normHost, "", port, matchedRule, "dns resolution failed")
+		reason := "dns resolution failed"
+		if errors.Is(err, domain.ErrNetGuardBlocked) {
+			reason = "IPv6 zone ID blocked"
+		}
+		recordBlock(normHost, "", port, matchedRule, reason)
 		return nil, fmt.Errorf("%w: resolve %s: %v", domain.ErrNetGuardBlocked, normHost, err)
 	}
 
@@ -419,6 +441,9 @@ func (g *NetGuard) dialContext(ctx context.Context, endpointID, network, addr st
 
 func (g *NetGuard) resolveIPs(ctx context.Context, normHost string) ([]netip.Addr, error) {
 	if ip, err := netip.ParseAddr(normHost); err == nil {
+		if ip.Zone() != "" {
+			return nil, fmt.Errorf("%w: IPv6 zone ID not allowed in %q", domain.ErrNetGuardBlocked, normHost)
+		}
 		return []netip.Addr{ip.Unmap()}, nil
 	}
 
@@ -429,7 +454,13 @@ func (g *NetGuard) resolveIPs(ctx context.Context, normHost string) ([]netip.Add
 
 	ips := make([]netip.Addr, 0, len(resolved))
 	for _, r := range resolved {
+		if r.Zone != "" {
+			return nil, fmt.Errorf("%w: IPv6 zone ID not allowed for %s", domain.ErrNetGuardBlocked, normHost)
+		}
 		if addr, ok := netip.AddrFromSlice(r.IP); ok {
+			if addr.Zone() != "" {
+				return nil, fmt.Errorf("%w: IPv6 zone ID not allowed for %s", domain.ErrNetGuardBlocked, normHost)
+			}
 			ips = append(ips, addr.Unmap())
 		}
 	}
@@ -440,6 +471,9 @@ func (g *NetGuard) resolveIPs(ctx context.Context, normHost string) ([]netip.Add
 }
 
 func (g *NetGuard) checkIPAllowed(ip netip.Addr, port int, allowLAN bool) string {
+	if ip.Zone() != "" {
+		return "IPv6 zone ID blocked"
+	}
 	ip = ip.Unmap()
 	if !ip.IsValid() {
 		return "invalid IP address"
@@ -473,6 +507,8 @@ func (g *NetGuard) checkIPAllowed(ip netip.Addr, port int, allowLAN bool) string
 }
 
 func (g *NetGuard) isSelfAddr(ip netip.Addr, port int) bool {
+	ip = ip.Unmap().WithZone("")
+
 	g.mu.RLock()
 	selfHost := g.selfHost
 	selfIP := g.selfIP
@@ -482,7 +518,7 @@ func (g *NetGuard) isSelfAddr(ip netip.Addr, port int) bool {
 	if selfPort == 0 || port != selfPort {
 		return false
 	}
-	if selfIP.IsValid() && selfIP == ip {
+	if selfIP.IsValid() && selfIP.Unmap().WithZone("") == ip {
 		return true
 	}
 
@@ -499,11 +535,11 @@ func (g *NetGuard) isSelfAddr(ip netip.Addr, port int) bool {
 var listInterfaceAddrs = net.InterfaceAddrs
 
 func isLocalInterfaceIP(target netip.Addr) bool {
+	t := target.Unmap().WithZone("")
 	addrs, err := listInterfaceAddrs()
 	if err != nil {
 		// Fail closed on interface enumeration error: treat loopback, private,
 		// and link-local addresses as potentially local to prevent self-SSRF.
-		t := target.Unmap()
 		return t.IsLoopback() || t.IsPrivate() || t.IsLinkLocalUnicast() || t.IsLinkLocalMulticast()
 	}
 	for _, a := range addrs {
@@ -514,7 +550,7 @@ func isLocalInterfaceIP(target netip.Addr) bool {
 		case *net.IPAddr:
 			ip = v.IP
 		}
-		if parsed, ok := netip.AddrFromSlice(ip); ok && parsed.Unmap() == target {
+		if parsed, ok := netip.AddrFromSlice(ip); ok && parsed.Unmap().WithZone("") == t {
 			return true
 		}
 	}
@@ -683,6 +719,14 @@ func (g *NetGuard) checkRedirect(endpointID string, req *http.Request, via []*ht
 	}
 
 	if !sameOrigin(via[0].URL, req.URL) || !sameOrigin(prev.URL, req.URL) {
+		method := req.Method
+		if method == "" {
+			method = http.MethodGet
+		}
+		if method != http.MethodGet && method != http.MethodHead {
+			logRedirectBlock("cross-origin non-GET/HEAD redirect blocked")
+			return fmt.Errorf("%w: cross-origin %s redirect blocked", domain.ErrNetGuardBlocked, method)
+		}
 		for _, hdr := range crossOriginStrippedHeaders {
 			req.Header.Del(hdr)
 		}
@@ -904,8 +948,59 @@ func ProviderDefaultHosts(kind domain.ProviderKind, cfg map[string]string) ([]st
 		}
 		return []string{hp}, parseOptionalBool(cfg, "allow_lan", isLANHost(host))
 
-	case domain.ProviderCrypt:
+	case domain.ProviderCrypt, domain.ProviderUnion, domain.ProviderCompress:
 		return nil, false
+
+	case domain.ProviderSwift:
+		var hosts []string
+		lanDetected := false
+		for _, key := range []string{"auth_url", "storage_url"} {
+			if raw := firstNonEmpty(cfg, key); raw != "" {
+				if hp, host, ok := normalizeEndpointHostPort(raw, "443"); ok {
+					hosts = appendUnique(hosts, hp)
+					if isLANHost(host) {
+						lanDetected = true
+					}
+				}
+			}
+		}
+		if len(hosts) == 0 {
+			return nil, false
+		}
+		return hosts, parseOptionalBool(cfg, "allow_lan", lanDetected)
+
+	case domain.ProviderHiDrive:
+		return cloudProviderDefaults([]string{
+			"api.hidrive.strato.com:443",
+			"my.hidrive.com:443",
+		}, cfg, "api_base_url", "token_url")
+
+	case domain.ProviderOpenDrive:
+		return cloudProviderDefaults([]string{
+			"dev.opendrive.com:443",
+			"*.opendrive.com:443",
+		}, cfg, "api_base_url")
+
+	case domain.ProviderHTTP:
+		raw := firstNonEmpty(cfg, "url")
+		if raw == "" {
+			return nil, false
+		}
+		if strings.Contains(raw, "://") {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return nil, false
+			}
+			scheme := strings.ToLower(u.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return nil, false
+			}
+		}
+		hp, host, ok := normalizeEndpointHostPort(raw, "443")
+		if !ok {
+			return nil, false
+		}
+		return []string{hp}, parseOptionalBool(cfg, "allow_lan", isLANHost(host))
 
 	case domain.ProviderWebDAV:
 		raw := firstNonEmpty(cfg, "url", "endpoint", "base_url", "host")
@@ -1153,6 +1248,34 @@ func appendUnique(items []string, val string) []string {
 	return append(items, val)
 }
 
+func isNonLANWildcard(pattern string) bool {
+	norm := normalizeHost(pattern)
+	if !strings.HasPrefix(norm, "*.") {
+		return false
+	}
+	suffix := strings.TrimPrefix(norm, "*.")
+	if suffix == "" {
+		return true
+	}
+	return !isLANWildcardSuffix(suffix)
+}
+
+func isLANWildcardSuffix(suffix string) bool {
+	return suffix == "localhost" ||
+		suffix == "local" || strings.HasSuffix(suffix, ".local") ||
+		suffix == "lan" || strings.HasSuffix(suffix, ".lan") ||
+		suffix == "home" || strings.HasSuffix(suffix, ".home") ||
+		suffix == "internal" || strings.HasSuffix(suffix, ".internal")
+}
+
+func sanitizeRule(r domain.NetGuardRule) domain.NetGuardRule {
+	cp := cloneRule(r)
+	if cp.AllowLANIP && isNonLANWildcard(cp.HostPattern) {
+		cp.AllowLANIP = false
+	}
+	return cp
+}
+
 func cloneRule(r domain.NetGuardRule) domain.NetGuardRule {
 	cp := r
 	if len(r.Ports) > 0 {
@@ -1287,6 +1410,9 @@ func normalizeHost(h string) string {
 func sanitizeAuditPath(p string) string {
 	if idx := strings.IndexAny(p, "?#"); idx >= 0 {
 		p = p[:idx]
+	}
+	if strings.IndexByte(p, '.') >= 0 {
+		p = openDriveSessionPathRE.ReplaceAllString(p, "${1}[REDACTED]/")
 	}
 	return p
 }

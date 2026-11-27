@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/PXSYS13/clouddock/internal/domain"
+	"github.com/PXSYS13/clouddock/internal/provider"
 )
 
 const (
@@ -361,14 +362,14 @@ func (m *Manager) ExchangeCode(ctx context.Context, state, code string, httpClie
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sess.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return ExchangeResult{}, fmt.Errorf("%w: build token request: %w", ErrTokenExchange, err)
+		return ExchangeResult{}, fmt.Errorf("%w: build token request: %w", ErrTokenExchange, provider.SanitizeURLError(err))
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return ExchangeResult{}, fmt.Errorf("%w: request failed: %w", ErrTokenExchange, err)
+		return ExchangeResult{}, fmt.Errorf("%w: request failed: %w", ErrTokenExchange, provider.SanitizeURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -535,6 +536,12 @@ func defaultProviderSpecs() map[domain.ProviderKind]ProviderSpec {
 			Kind:     domain.ProviderPCloud,
 			AuthURL:  "https://my.pcloud.com/oauth2/authorize",
 			TokenURL: pCloudEUTokenURL,
+		},
+		domain.ProviderHiDrive: {
+			Kind:     domain.ProviderHiDrive,
+			AuthURL:  "https://my.hidrive.com/client/authorize",
+			TokenURL: "https://my.hidrive.com/oauth2/token",
+			Scopes:   []string{"rw"},
 		},
 	}
 }

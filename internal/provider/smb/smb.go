@@ -488,6 +488,7 @@ func safeMulInt64(blocks, unit uint64) int64 {
 	if blocks > uint64(math.MaxInt64)/unit {
 		return math.MaxInt64
 	}
+	// #nosec G115 -- product explicitly bounded to math.MaxInt64 above.
 	return int64(blocks * unit)
 }
 

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,7 +14,8 @@ import (
 
 // NewPinnedTLSConfig builds a TLS 1.2+ config for serverName.
 // When pinnedCertSHA256 is non-empty, leaf certificate SHA-256 fingerprint is verified
-// in constant time via VerifyPeerCertificate.
+// in constant time via VerifyConnection (which runs on both full and resumed sessions)
+// with TLS session tickets disabled.
 func NewPinnedTLSConfig(serverName, pinnedCertSHA256 string) (*tls.Config, error) {
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
@@ -32,11 +32,12 @@ func NewPinnedTLSConfig(serverName, pinnedCertSHA256 string) (*tls.Config, error
 		return nil, err
 	}
 
-	cfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		if len(rawCerts) == 0 {
+	cfg.SessionTicketsDisabled = true
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
 			return errors.New("tls peer presented no certificate")
 		}
-		sum := sha256.Sum256(rawCerts[0])
+		sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
 		if subtle.ConstantTimeCompare(sum[:], expected) != 1 {
 			return fmt.Errorf("tls certificate SHA-256 pin mismatch")
 		}

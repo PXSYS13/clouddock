@@ -3,7 +3,7 @@ package providertest
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- in-memory test provider mock ETag checksum alongside SHA-256
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -212,7 +212,7 @@ func (m *MemoryProvider) Put(_ context.Context, relPath string, r io.Reader, _ i
 		return domain.Entry{}, err
 	}
 	sum256 := sha256.Sum256(data)
-	sumMD5 := md5.Sum(data)
+	sumMD5 := md5.Sum(data) // #nosec G401 -- in-memory test provider mock ETag checksum alongside SHA-256
 	modTime := opts.ModTime.UTC()
 	if modTime.IsZero() {
 		modTime = time.Now().UTC()

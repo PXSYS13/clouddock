@@ -2,7 +2,7 @@
 
 # CloudDock — Центр Бэкапов и мульти-облачной синхронизации
 
-**Бесплатная программа с открытым кодом в одном бинарнике на Go:<br>синхронизация любых папок с разных дисков, 20 типов хранилищ (26 готовых пресетов облаков и NAS), клиентское E2EE-шифрование (`crypt`), OAuth2 PKCE, 3-2-1 репликация и безопасная очистка дубликатов — без лимита на 100 файлов и без телеметрии.**
+**Бесплатная программа с открытым кодом в одном бинарнике на Go:<br>синхронизация любых папок с разных дисков, 26 типов хранилищ (44 готовых пресета облаков и NAS), объединение облаков в пул (`union`), прозрачное Zstd-сжатие (`compress`), клиентское E2EE-шифрование (`crypt`), мгновенный поиск по всем облакам, менеджер версий, портативный зашифрованный бэкап настроек (`.cdbackup`), OAuth2 PKCE, 3-2-1 репликация и безопасная очистка дубликатов — без лимита на 100 файлов и без телеметрии.**
 
 Один статический бинарник (`CGO_ENABLED=0`) без Python, Node.js и внешних зависимостей.<br>
 Работает локально на вашем ПК или в Docker на домашнем NAS — пульт управления открывается прямо в браузере, а для автоматизации доступны CLI-подкоманды.
@@ -14,7 +14,7 @@
 
 ![Windows · macOS · Linux · Docker NAS](https://img.shields.io/badge/Windows_·_macOS_·_Linux_·_Docker_NAS-555)
 ![Go 1.27 · Zero CGO](https://img.shields.io/badge/Go_1.27-CGO__ENABLED%3D0-00ADD8)
-![20 провайдеров · 26 пресетов](https://img.shields.io/badge/20_провайдеров-26_пресетов-10b981)
+![26 провайдеров · 44 пресета](https://img.shields.io/badge/26_провайдеров-44_пресета-10b981)
 ![Лицензия MIT](https://img.shields.io/badge/лицензия-MIT-green)
 
 </div>
@@ -31,9 +31,9 @@ CloudDock закрывает сразу четыре частые задачи �
 - Каждую закреплённую папку можно привязать сразу к **нескольким облакам или NAS** с разными режимами (`two_way`, `mirror_up`, `mirror_down`, `backup_append`).
 - Отслеживание изменений в реальном времени через `fsnotify`, запуск по расписанию (cron), гибкие правила исключений (`ignore_rules`: `.DS_Store`, `Thumbs.db`, `node_modules/**`, временные файлы) и опциональное **версионирование (`.clouddock_versions/<UTC_TS>/`)** перед перезаписью или удалением.
 
-### 2. Мульти-облако без лимитов (аналог GoodSync) — 20 бэкендов и 26 пресетов
+### 2. Мульти-облако без лимитов (аналог GoodSync) — 26 бэкендов и 44 пресета
 
-Никаких искусственных ограничений на 100 файлов или платных подписок — индекс SQLite (WAL) рассчитан на сотни тысяч и миллионы файлов.
+Никаких искусственных ограничений на 100 файлов или платных подписок — индекс SQLite (WAL) рассчитан на сотни тысяч и миллионы файлов и поддерживает мгновенный поиск по всем облакам сразу (`#/search` и `clouddock search`).
 
 | Категория | Провайдер (`kind`) | Готовые пресеты и возможности |
 |---|---|---|
@@ -45,22 +45,31 @@ CloudDock закрывает сразу четыре частые задачи �
 | | `pcloud` | pCloud REST API EU и US (нативный SHA-256, квоты, OAuth2 PKCE) |
 | | `box` | Box REST API v2.0 (нативный SHA-1, квоты, OAuth2 PKCE) |
 | | `koofr` | Koofr REST API v2 (автопоиск основного mount, Basic/Bearer) |
-| **Личный NAS / Self-Hosted** | `smb` | **SMB2 / SMB3** (Synology, QNAP, TrueNAS, Windows-шары, роутеры Keenetic — чистый Go через `NetGuard`) |
-| | `sftp` | SSH/SFTP к личному NAS или VPS с обязательной двухшаговой проверкой SHA-256 отпечатка (TOFU) |
-| | `ftps` | Explicit и Implicit FTPS (TLS 1.2+ по умолчанию, защита от PASV bounce, пиннинг сертификата) |
+| | `hidrive` | IONOS / STRATO HiDrive REST API (нативный SHA-1, квоты, OAuth2 PKCE) |
+| | `opendrive` | OpenDrive REST API v1 (чанковая загрузка, нативный MD5, авто-переавторизация) |
+| **Личный NAS / Self-Hosted** | `smb` | **SMB2 / SMB3** (Synology, QNAP, TrueNAS, Windows-шары, роутеры Keenetic, Hetzner Storage Box — чистый Go через `NetGuard`) |
+| | `sftp` | SSH/SFTP к личному NAS, VPS или Hetzner Storage Box с обязательной двухшаговой проверкой SHA-256 отпечатка (TOFU) |
+| | `ftps` | Explicit и Implicit FTPS (TLS 1.2+ по умолчанию, защита от PASV bounce, пиннинг сертификата `VerifyConnection`) |
 | | `ftp` | Обычный FTP — только по явному опт-ину с предупреждением |
 | | `webdav` | Яндекс.Диск WebDAV, Облако Mail.ru WebDAV, Nextcloud / OwnCloud, Synology/QNAP WebDAV |
 | | `seafile` | Нативный Seafile Web API v2.1 для домашних серверов и командных библиотек |
+| | `http` | HTTP / HTTPS Directory Mirror (чтение публичных и приватных каталогов Apache/Nginx/Caddy/Go с поддержкой Range) |
 | | `local` | Локальные и внешние USB-диски, смонтированные разделы (`os.OpenRoot`) |
-| **S3 и корпоративные облака** | `s3` | AWS S3, Yandex Object Storage, VK Cloud S3, Selectel S3, Timeweb S3, Cloudflare R2, MinIO / Ceph (чистый AWS SigV4 + Multipart) |
+| **S3 и корпоративные облака** | `s3` | AWS S3, Yandex Object Storage, VK Cloud S3, Selectel S3, Timeweb S3, Cloud.ru S3, Beget S3, Reg.ru S3, Cloudflare R2, Wasabi, DigitalOcean Spaces, Scaleway, Hetzner S3, Storj, Oracle OCI, Backblaze B2 S3, MinIO / Ceph (чистый AWS SigV4 + Multipart) |
+| | `swift` | **OpenStack Swift** (Selectel Cloud Storage, OVH Object Storage, Rackspace — TempAuth v1 / Keystone v3 / SLO Multipart) |
 | | `b2` | Нативный Backblaze B2 API v2 (SHA-1, Large File Multipart, автопереавторизация) |
 | | `azureblob` | Microsoft Azure Blob Storage (SharedKey HMAC-SHA256 и SAS, Put Block List) |
 | | `gcs` | Google Cloud Storage JSON API v1 (OAuth2 и чистый Go RSA-256 Service Account JWT) |
-| **Zero-Knowledge E2EE** | `crypt` | Клиентское сквозное шифрование (как `rclone crypt`) поверх **ЛЮБОГО** из 19 бэкендов: Argon2id + HKDF-SHA256 + 64 KiB чанки AES-256-GCM + шифрование имён файлов |
+| **Виртуальные мета-бэкенды** | `union` | **Мульти-облачный пул** — объединяет 2..N облаков и NAS в единый виртуальный диск (политики `mfs`, `first`, `round_robin`, `all`) |
+| | `compress` | **Zstd-сжатие на лету** (`CDZSTD1`, до 1.6 ГБ/с) поверх любого облака/NAS с авто-пропуском `.jpg`/`.mp4`/`.zip`, защитой от раздувания и проверкой SHA-256 |
+| | `crypt` | Клиентское сквозное шифрование (как `rclone crypt`) поверх **ЛЮБОГО** бэкенда (включая стек `compress -> crypt -> union -> облака`): Argon2id + HKDF-SHA256 + 64 KiB чанки AES-256-GCM + шифрование имён |
 
 - **Честная 3-way синхронизация:** хранит базовое состояние обеих сторон отдельно, корректно распознаёт переименования и не плодит ложные конфликты, когда облако перезаписывает `mtime`.
 - **Сравнение нескольких хранилищ (`Diff`):** наглядное сопоставление 2..N облаков и дисков с точечным копированием нужных файлов.
 - **Поиск дубликатов с защитой последней копии:** находит точные дубли (по хешу) и вероятные (по имени и размеру), считает освобождаемое место и **физически не позволяет удалить все копии файла** — серверный инвариант `minKeep >= 1` плюс двухшаговое удаление (Dry-Run с одноразовой HMAC-подписью и живой проверкой `Stat` выживающей копии прямо перед удалением).
+- **Единый поиск по всем облакам (`#/search` и `clouddock search`):** мгновенный поиск по имени и пути (включая кириллицу без учёта регистра) с фильтрами по облаку, расширению, размеру и сортировке.
+- **Менеджер версий (`.clouddock_versions`):** просмотр истории версий каждого файла, восстановление в 1 клик с сохранением текущей копии и политика очистки (`keep_last`, `keep_days`, режим Dry-Run).
+- **Портативный зашифрованный бэкап настроек (`.cdbackup`):** перенос всех хранилищ, зашифрованных секретов Vault, папок, заданий и правил NetGuard на новый ПК/NAS в одном файле, защищённом Argon2id + AES-256-GCM.
 - **Ограничение скорости (`--bwlimit` и настройка в WebUI):** глобальный token-bucket лимитер в КБ/с, переключаемый на лету без перезапуска.
 
 ### 3. Центр Бэкапов + личный NAS
@@ -106,11 +115,15 @@ CloudDock закрывает сразу четыре частые задачи �
 
 ```bash
 clouddock serve [--addr 127.0.0.1:8090] [--bwlimit 5120] [--workers 4]  # Веб-пульт и движок (по умолчанию)
-clouddock providers                                                     # Список 20 бэкендов и 26 пресетов
+clouddock providers                                                     # Список 26 бэкендов и 44 пресетов
 clouddock doctor [--data-dir ./data]                                    # Проверка Vault, SQLite WAL, NetGuard и дисков
-clouddock ls [--data-dir ./data] <endpoint_id> [prefix]                 # Просмотр файлов в облаке, NAS или crypt
+clouddock ls [--data-dir ./data] <endpoint_id> [prefix]                 # Просмотр файлов в облаке, NAS, union, compress или crypt
 clouddock sync [--data-dir ./data] [--dry-run] [--bwlimit 2048] <job_id># Dry-run или запуск задания из терминала
 clouddock dedup [--data-dir ./data] [--mode exact|probable|both]        # Поиск кросс-облачных дубликатов
+clouddock search [--data-dir ./data] [--ext pdf] [query]                # Единый поиск файлов по всем облакам
+clouddock versions list|restore|prune [--data-dir ./data] <ep_id>       # История версий, восстановление и очистка .clouddock_versions
+CLOUDDOCK_BACKUP_PASS="..." clouddock config export --out backup.cdbackup # Зашифрованный переносимый экспорт конфига
+CLOUDDOCK_BACKUP_PASS="..." clouddock config import --in backup.cdbackup  # Импорт на новом ПК/NAS с перешифровкой в новый Vault
 clouddock version                                                       # Показать версию
 ```
 
@@ -182,18 +195,21 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 # Полный прогон тестов с покрытием (включая AST-страж и аудит CSP WebUI)
 CGO_ENABLED=0 go test -count=1 -cover ./...
 
-# Статический анализ и проверка уязвимостей
+# Статический анализ, аудит безопасности и проверка уязвимостей
 go vet ./...
 staticcheck ./...
+gosec -severity=medium -confidence=medium ./...
 govulncheck ./...
 
-# Фаззинг парсеров путей, cron и E2EE-шифрования
+# Фаззинг парсеров путей, cron, E2EE-шифрования, Zstd-контейнеров и HTML-индексов
 go test -fuzz=FuzzValidateRelPath -fuzztime=5s ./internal/provider
 go test -fuzz=FuzzParseSchedule -fuzztime=5s ./internal/scheduler
 go test -fuzz=FuzzCryptRoundTrip -fuzztime=5s ./internal/provider/crypt
+go test -fuzz=FuzzZstdCompressRoundTrip -fuzztime=5s ./internal/provider/compress
+go test -fuzz=FuzzHTMLIndexParse -fuzztime=5s ./internal/provider/httpmirror
 
-# Бенчмарки шифрования, валидации путей и фильтров
-go test -bench=. -benchmem ./internal/provider/crypt ./internal/provider ./internal/filter
+# Бенчмарки шифрования, Zstd-сжатия, валидации путей и фильтров
+go test -bench=. -benchmem ./internal/provider/crypt ./internal/provider/compress ./internal/provider ./internal/filter
 
 # Кросс-компиляция статических бинарников (6 платформ: windows/linux/darwin x amd64/arm64)
 make cross

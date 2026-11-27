@@ -2,7 +2,7 @@ package local
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- secondary non-cryptographic ETag compatibility checksum; SHA-256 enforces integrity
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -588,7 +588,7 @@ func (p *Provider) Put(ctx context.Context, relPath string, r io.Reader, _ int64
 	}()
 
 	h256 := sha256.New()
-	hMD5 := md5.New()
+	hMD5 := md5.New() // #nosec G401 -- secondary cloud ETag checksum alongside SHA-256
 	written, copyErr := copyWithContext(ctx, io.MultiWriter(tmpFile, h256, hMD5), r)
 	if copyErr != nil {
 		_ = tmpFile.Close()
@@ -927,6 +927,7 @@ func BrowseSystemDir(osPath string) ([]SystemDirEntry, string, error) {
 }
 
 func dirHasSubdirs(dirPath string) bool {
+	// #nosec G304 -- dirPath already validated by BrowseSystemDir / ValidateLocalOSPath
 	f, err := os.Open(dirPath)
 	if err != nil {
 		return false

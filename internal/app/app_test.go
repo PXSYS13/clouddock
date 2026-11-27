@@ -30,6 +30,7 @@ import (
 	"github.com/PXSYS13/clouddock/internal/domain"
 	"github.com/PXSYS13/clouddock/internal/oauth"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/security"
 	"github.com/PXSYS13/clouddock/internal/store"
 )
 
@@ -1270,14 +1271,14 @@ func TestApp_V02_PresetsSettingsCryptE2EEVersioningAndOAuthPKCE(t *testing.T) {
 		Presets []provider.Preset `json:"presets"`
 	}
 	cli.apiJSON(http.MethodGet, "/api/v1/presets", nil, http.StatusOK, &presetsResp)
-	if len(presetsResp.Presets) < 25 {
-		t.Fatalf("expected >= 25 presets, got %d", len(presetsResp.Presets))
+	if len(presetsResp.Presets) != 44 {
+		t.Fatalf("expected 44 presets, got %d", len(presetsResp.Presets))
 	}
 
 	var status api.DashboardStatus
 	cli.apiJSON(http.MethodGet, "/api/v1/status", nil, http.StatusOK, &status)
-	if status.ProvidersCount != 20 {
-		t.Fatalf("status.ProvidersCount = %d, want 20", status.ProvidersCount)
+	if status.ProvidersCount != 26 {
+		t.Fatalf("status.ProvidersCount = %d, want 26", status.ProvidersCount)
 	}
 
 	// 2. Settings (bandwidth limit + preserve versions)
@@ -1898,4 +1899,634 @@ func TestApp_AuditFixesRegressions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestApp_V03_UnionCompressSearchVersionsAndPortableBackup(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	diskA := filepath.Join(tmp, "disk-a")
+	diskB := filepath.Join(tmp, "disk-b")
+	srcDir := filepath.Join(tmp, "src-work")
+	for _, d := range []string{diskA, diskB, srcDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	a, err := app.New(config.Config{
+		Addr:      "127.0.0.1:0",
+		DataDir:   filepath.Join(tmp, "data-primary"),
+		LogDir:    filepath.Join(tmp, "logs-primary"),
+		NoBrowser: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New(primary): %v", err)
+	}
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatalf("app.Start(primary): %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = a.Shutdown(shutCtx)
+	}()
+
+	cli := &testClient{
+		t:         t,
+		baseURL:   a.URL(),
+		bootToken: a.BootToken(),
+		http:      &http.Client{Timeout: 15 * time.Second},
+	}
+
+	// 1. Create 2 backing local endpoints, wrap in Union Pool ("all"), wrap in Crypt (E2EE), wrap in Compress (Zstd)!
+	var epA, epB, epSrc domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Disk A",
+		Kind:   domain.ProviderLocal,
+		Config: map[string]string{"root_path": diskA},
+	}, http.StatusCreated, &epA)
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Disk B",
+		Kind:   domain.ProviderLocal,
+		Config: map[string]string{"root_path": diskB},
+	}, http.StatusCreated, &epB)
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Work Source",
+		Kind:   domain.ProviderLocal,
+		Config: map[string]string{"root_path": srcDir},
+	}, http.StatusCreated, &epSrc)
+
+	// Invalid union policy / empty upstreams rejected
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Bad Union",
+		Kind:   domain.ProviderUnion,
+		Config: map[string]string{"upstream_ids": epA.ID, "create_policy": "invalid"},
+	}, http.StatusBadRequest, nil)
+
+	var unionEP domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name: "Dual-Disk Union",
+		Kind: domain.ProviderUnion,
+		Config: map[string]string{
+			"upstream_ids":  epA.ID + "," + epB.ID,
+			"create_policy": "all",
+		},
+	}, http.StatusCreated, &unionEP)
+
+	var cryptEP domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name: "E2EE over Union",
+		Kind: domain.ProviderCrypt,
+		Config: map[string]string{
+			"base_endpoint_id":    unionEP.ID,
+			"filename_encryption": "standard",
+			"salt":                "v03-stacked-salt",
+		},
+		Credentials: &domain.EndpointCredentials{Passphrase: "stacked-secret-passphrase-2026"},
+	}, http.StatusCreated, &cryptEP)
+
+	// Invalid compress level rejected
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name:   "Bad Compress",
+		Kind:   domain.ProviderCompress,
+		Config: map[string]string{"base_endpoint_id": cryptEP.ID, "level": "ultra-fake"},
+	}, http.StatusBadRequest, nil)
+
+	var compressEP domain.Endpoint
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints", api.EndpointUpsertRequest{
+		Name: "Zstd over E2EE over Union",
+		Kind: domain.ProviderCompress,
+		Config: map[string]string{
+			"base_endpoint_id":    cryptEP.ID,
+			"level":               "default",
+			"skip_incompressible": "true",
+		},
+	}, http.StatusCreated, &compressEP)
+
+	// Enable version preservation globally so overwrites populate .clouddock_versions
+	pv := true
+	cli.apiJSON(http.MethodPatch, "/api/v1/settings", api.AppSettingsUpdateRequest{
+		PreserveVersionsDefault: &pv,
+	}, http.StatusOK, nil)
+
+	// Write a highly compressible Russian document + a PDF file, sync into stacked Compress->Crypt->Union!
+	docV1 := strings.Repeat("Секретный финансовый отчёт CloudDock v0.3.0 — строка данных.\n", 120)
+	mustWriteFile(t, filepath.Join(srcDir, "документы", "Отчёт-2026.txt"), []byte(docV1))
+	mustWriteFile(t, filepath.Join(srcDir, "документы", "Скан.pdf"), []byte("%PDF-1.7 sample pdf payload"))
+
+	var pf domain.PinnedFolder
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned", domain.PinnedFolder{
+		Label:     "Документы",
+		LocalPath: srcDir,
+		Enabled:   true,
+		Targets: []domain.FolderTarget{{
+			EndpointID:     compressEP.ID,
+			SyncMode:       domain.SyncMirrorUp,
+			ConflictPolicy: domain.ConflictKeepBoth,
+			Enabled:        true,
+		}},
+	}, http.StatusCreated, &pf)
+
+	var syncStart api.TaskStartResponse
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned/"+pf.ID+"/sync", map[string]any{}, http.StatusAccepted, &syncStart)
+	cli.waitTaskCompleted(syncStart.TaskID)
+
+	// Verify BOTH backing disks received encrypted CDCRYPT1 files and ZERO plaintext leaked!
+	for label, dir := range map[string]string{"diskA": diskA, "diskB": diskB} {
+		foundCrypt := false
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			raw, rErr := os.ReadFile(p)
+			if rErr != nil {
+				t.Fatalf("read %s: %v", p, rErr)
+			}
+			if bytes.Contains(raw, []byte("CloudDock v0.3.0")) {
+				t.Fatalf("%s leaked plaintext bytes in %s", label, p)
+			}
+			if bytes.HasPrefix(raw, []byte("CDCRYPT1")) {
+				foundCrypt = true
+			}
+			return nil
+		})
+		if !foundCrypt {
+			t.Fatalf("%s did not receive replicated CDCRYPT1 file from union(all)", label)
+		}
+	}
+
+	// Read back through stacked Compress->Crypt->Union provider and verify exact plaintext!
+	stackedProv, _, err := a.BuildProvider(ctx, compressEP.ID)
+	if err != nil {
+		t.Fatalf("BuildProvider(compressEP): %v", err)
+	}
+	rc, _, err := stackedProv.Open(ctx, "документы/Отчёт-2026.txt", 0)
+	if err != nil {
+		_ = stackedProv.Close()
+		t.Fatalf("Open stacked file: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	_ = stackedProv.Close()
+	if string(gotBytes) != docV1 {
+		t.Fatalf("stacked readback mismatch: got %d bytes, want %d bytes", len(gotBytes), len(docV1))
+	}
+
+	// 2. Index epSrc and test GET /api/v1/search (Cyrillic case-insensitive + ext filter)
+	var idxStart api.TaskStartResponse
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints/"+epSrc.ID+"/index", map[string]any{}, http.StatusAccepted, &idxStart)
+	cli.waitTaskCompleted(idxStart.TaskID)
+
+	var searchRes store.SearchResult
+	cli.apiJSON(http.MethodGet, "/api/v1/search?q="+url.QueryEscape("отчёт")+"&ext=txt&only_files=true&sort=size&order=desc", nil, http.StatusOK, &searchRes)
+	if searchRes.TotalCount != 1 || len(searchRes.Hits) != 1 || searchRes.Hits[0].Name != "Отчёт-2026.txt" {
+		t.Fatalf("unexpected Cyrillic search result: %+v", searchRes)
+	}
+
+	// 3. Overwrite file twice and test Version Manager API (list -> restore -> prune dry_run & real)
+	docV2 := "Обновлённый документ V2 — краткое содержание"
+	mustWriteFile(t, filepath.Join(srcDir, "документы", "Отчёт-2026.txt"), []byte(docV2))
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned/"+pf.ID+"/sync", map[string]any{}, http.StatusAccepted, &syncStart)
+	cli.waitTaskCompleted(syncStart.TaskID)
+
+	time.Sleep(15 * time.Millisecond)
+	docV3 := "Финальная редакция V3"
+	mustWriteFile(t, filepath.Join(srcDir, "документы", "Отчёт-2026.txt"), []byte(docV3))
+	cli.apiJSON(http.MethodPost, "/api/v1/pinned/"+pf.ID+"/sync", map[string]any{}, http.StatusAccepted, &syncStart)
+	cli.waitTaskCompleted(syncStart.TaskID)
+
+	var verList struct {
+		Groups []struct {
+			OriginalPath string `json:"original_path"`
+			Versions     []struct {
+				VersionPath string `json:"version_path"`
+				Stamp       string `json:"stamp"`
+				Size        int64  `json:"size"`
+			} `json:"versions"`
+		} `json:"groups"`
+	}
+	cli.apiJSON(http.MethodGet, "/api/v1/endpoints/"+compressEP.ID+"/versions", nil, http.StatusOK, &verList)
+	if len(verList.Groups) != 1 || len(verList.Groups[0].Versions) != 2 {
+		t.Fatalf("expected 1 version group with 2 snapshots, got %+v", verList)
+	}
+
+	// Restore oldest snapshot (docV1) with preserve_current=true (archives docV3!)
+	oldestVerPath := verList.Groups[0].Versions[1].VersionPath
+	var restored domain.Entry
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints/"+compressEP.ID+"/versions/restore", api.VersionRestoreRequest{
+		VersionPath: oldestVerPath,
+	}, http.StatusOK, &restored)
+
+	stackedProv2, _, err := a.BuildProvider(ctx, compressEP.ID)
+	if err != nil {
+		t.Fatalf("BuildProvider(compressEP after restore): %v", err)
+	}
+	rc2, _, err := stackedProv2.Open(ctx, "документы/Отчёт-2026.txt", 0)
+	if err != nil {
+		_ = stackedProv2.Close()
+		t.Fatalf("Open restored file: %v", err)
+	}
+	restoredBytes, _ := io.ReadAll(rc2)
+	_ = rc2.Close()
+	_ = stackedProv2.Close()
+	if string(restoredBytes) != docV1 {
+		t.Fatalf("restored file mismatch: got %d bytes, want %d bytes", len(restoredBytes), len(docV1))
+	}
+
+	// Now 3 snapshots exist (V1, V2, preserved V3). Prune dry_run keeping newest 1 -> 2 to delete, 0 actually deleted.
+	var pruneDry struct {
+		DryRun  bool `json:"dry_run"`
+		Kept    int  `json:"kept"`
+		Deleted int  `json:"deleted"`
+	}
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints/"+compressEP.ID+"/versions/prune", api.VersionPruneRequest{
+		KeepLast: 1,
+		KeepDays: 0,
+		DryRun:   true,
+	}, http.StatusOK, &pruneDry)
+	if !pruneDry.DryRun || pruneDry.Kept != 1 || pruneDry.Deleted != 2 {
+		t.Fatalf("unexpected dry-run prune result: %+v", pruneDry)
+	}
+
+	var pruneReal struct {
+		DryRun  bool `json:"dry_run"`
+		Kept    int  `json:"kept"`
+		Deleted int  `json:"deleted"`
+	}
+	cli.apiJSON(http.MethodPost, "/api/v1/endpoints/"+compressEP.ID+"/versions/prune", api.VersionPruneRequest{
+		KeepLast: 1,
+		KeepDays: 0,
+		DryRun:   false,
+	}, http.StatusOK, &pruneReal)
+	if pruneReal.DryRun || pruneReal.Kept != 1 || pruneReal.Deleted != 2 {
+		t.Fatalf("unexpected real prune result: %+v", pruneReal)
+	}
+
+	// 4. Portable Encrypted Config Backup (.cdbackup) -> Import into a BRAND-NEW App with a DIFFERENT vault.key!
+	const backupPass = "migrate-clouddock-2026-strong-pass"
+	var exported api.ConfigExportResponse
+	cli.apiJSON(http.MethodPost, "/api/v1/config/export", api.ConfigExportRequest{
+		Passphrase: backupPass,
+	}, http.StatusOK, &exported)
+	if !strings.HasSuffix(exported.Filename, ".cdbackup") || len(exported.Bundle) == 0 {
+		t.Fatalf("unexpected export response: filename=%q len=%d", exported.Filename, len(exported.Bundle))
+	}
+	if bytes.Contains(exported.Bundle, []byte("stacked-secret-passphrase-2026")) {
+		t.Fatal("exported .cdbackup bundle leaked plaintext E2EE passphrase")
+	}
+
+	a2, err := app.New(config.Config{
+		Addr:      "127.0.0.1:0",
+		DataDir:   filepath.Join(tmp, "data-migrated-machine"),
+		LogDir:    filepath.Join(tmp, "logs-migrated-machine"),
+		NoBrowser: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New(migrated): %v", err)
+	}
+	if err := a2.Start(ctx); err != nil {
+		t.Fatalf("app.Start(migrated): %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = a2.Shutdown(shutCtx)
+	}()
+
+	cli2 := &testClient{
+		t:         t,
+		baseURL:   a2.URL(),
+		bootToken: a2.BootToken(),
+		http:      &http.Client{Timeout: 15 * time.Second},
+	}
+
+	// Wrong passphrase fails with 400 (ErrInvalidInput)
+	cli2.apiJSON(http.MethodPost, "/api/v1/config/import", api.ConfigImportRequest{
+		Passphrase: "wrong-passphrase-value",
+		Bundle:     exported.Bundle,
+		Overwrite:  true,
+	}, http.StatusBadRequest, nil)
+
+	// Correct passphrase restores all 6 endpoints (including re-encrypted E2EE passphrase!), pinned folder & settings!
+	var impResp api.ConfigImportResponse
+	cli2.apiJSON(http.MethodPost, "/api/v1/config/import", api.ConfigImportRequest{
+		Passphrase: backupPass,
+		Bundle:     exported.Bundle,
+		Overwrite:  true,
+	}, http.StatusOK, &impResp)
+	if impResp.EndpointsImported != 6 || impResp.PinnedImported != 1 || impResp.SettingsImported != 2 {
+		t.Fatalf("unexpected import response: %+v", impResp)
+	}
+
+	// Prove the migrated machine (with a brand-new vault.key!) can open and decrypt the stacked Compress->Crypt->Union file!
+	migratedProv, _, err := a2.BuildProvider(ctx, compressEP.ID)
+	if err != nil {
+		t.Fatalf("migrated BuildProvider(compressEP): %v", err)
+	}
+	rcMig, _, err := migratedProv.Open(ctx, "документы/Отчёт-2026.txt", 0)
+	if err != nil {
+		_ = migratedProv.Close()
+		t.Fatalf("migrated Open stacked file: %v", err)
+	}
+	migBytes, _ := io.ReadAll(rcMig)
+	_ = rcMig.Close()
+	_ = migratedProv.Close()
+	if string(migBytes) != docV1 {
+		t.Fatalf("migrated decrypted+decompressed readback mismatch: got %d bytes, want %d bytes", len(migBytes), len(docV1))
+	}
+}
+
+func TestApp_V03_AuditFixesRegressions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	localDir := filepath.Join(tmp, "local-root")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatalf("mkdir localDir: %v", err)
+	}
+
+	a, err := app.New(config.Config{
+		Addr:      "127.0.0.1:0",
+		DataDir:   filepath.Join(tmp, "data"),
+		LogDir:    filepath.Join(tmp, "logs"),
+		NoBrowser: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = a.Shutdown(context.Background()) }()
+
+	// 1. NetGuard pattern hardening & per-host LAN eligibility + wildcard AllowLAN downgrade.
+	badPatterns := []string{
+		"*..com",
+		"*.a..b.com",
+		"fe80::1%eth0",
+		"::ffff:10.0.0.0/96",
+		"example.com:99999",
+		"example.com:abc",
+		"bad host.com",
+	}
+	for _, pat := range badPatterns {
+		if _, err := a.CreateSecurityRule(ctx, domain.NetGuardRule{
+			HostPattern: pat,
+			Enabled:     true,
+		}); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Errorf("CreateSecurityRule(%q) err = %v, want ErrInvalidInput", pat, err)
+		}
+	}
+
+	wcRule, err := a.CreateSecurityRule(ctx, domain.NetGuardRule{
+		HostPattern: "*.example.com",
+		AllowLANIP:  true,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("CreateSecurityRule(*.example.com): %v", err)
+	}
+	if wcRule.AllowLANIP {
+		t.Fatalf("expected non-LAN wildcard rule to force AllowLANIP=false, got true")
+	}
+
+	swiftEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name: "MixedSwift",
+		Kind: domain.ProviderSwift,
+		Config: map[string]string{
+			"auth_version": "3",
+			"auth_url":     "http://192.168.1.50:5000/v3",
+			"storage_url":  "https://storage.public.example/v1/acc",
+			"username":     "u",
+		},
+		AllowedHosts: []string{"192.168.1.50:5000", "storage.public.example:443"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(MixedSwift): %v", err)
+	}
+	rules, err := a.ListSecurityRules(ctx)
+	if err != nil {
+		t.Fatalf("ListSecurityRules: %v", err)
+	}
+	lanRuleOK, pubRuleOK := false, false
+	for _, r := range rules {
+		if r.EndpointID != swiftEP.ID {
+			continue
+		}
+		if r.HostPattern == "192.168.1.50" && r.AllowLANIP {
+			lanRuleOK = true
+		}
+		if r.HostPattern == "storage.public.example" && !r.AllowLANIP {
+			pubRuleOK = true
+		}
+	}
+	if !lanRuleOK || !pubRuleOK {
+		t.Fatalf("per-host LAN eligibility mismatch for Swift endpoint: lanRuleOK=%v pubRuleOK=%v rules=%+v", lanRuleOK, pubRuleOK, rules)
+	}
+
+	// 2. Meta-endpoint hardening: skip_incompressible strict bool, union >16 cap, exponential diamond-DAG node budget.
+	baseEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name:   "BaseLocal",
+		Kind:   domain.ProviderLocal,
+		Config: map[string]string{"root_path": localDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(base): %v", err)
+	}
+
+	if _, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name:   "BadSkipCompress",
+		Kind:   domain.ProviderCompress,
+		Config: map[string]string{"base_endpoint_id": baseEP.ID, "skip_incompressible": "maybe"},
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("invalid skip_incompressible err = %v, want ErrInvalidInput", err)
+	}
+
+	// Build 17 local endpoints -> union with 17 upstreams rejected (> 16).
+	seventeen := make([]string, 0, 17)
+	for i := 0; i < 17; i++ {
+		ep, cErr := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:   "Leaf-" + strconv.Itoa(i),
+			Kind:   domain.ProviderLocal,
+			Config: map[string]string{"root_path": localDir},
+		})
+		if cErr != nil {
+			t.Fatalf("create leaf %d: %v", i, cErr)
+		}
+		seventeen = append(seventeen, ep.ID)
+	}
+	if _, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name:   "TooWideUnion",
+		Kind:   domain.ProviderUnion,
+		Config: map[string]string{"upstream_ids": strings.Join(seventeen, ",")},
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("union with 17 upstreams err = %v, want ErrInvalidInput", err)
+	}
+
+	// Diamond DAG within depth <= 4 whose expanded node count exceeds 32 (4 layers of fan-out 3 = 1+3+9+27 = 40 > 32).
+	makeUnion := func(name string, ids []string) domain.Endpoint {
+		ep, cErr := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+			Name:   name,
+			Kind:   domain.ProviderUnion,
+			Config: map[string]string{"upstream_ids": strings.Join(ids, ",")},
+		})
+		if cErr != nil {
+			t.Fatalf("create union %s: %v", name, cErr)
+		}
+		return ep
+	}
+	l1 := make([]string, 3)
+	for i := 0; i < 3; i++ {
+		l1[i] = makeUnion("L1-"+strconv.Itoa(i), seventeen[:3]).ID // 1 + 3 = 4 nodes each
+	}
+	l2 := make([]string, 3)
+	for i := 0; i < 3; i++ {
+		l2[i] = makeUnion("L2-"+strconv.Itoa(i), l1).ID // 1 + 3*4 = 13 nodes each
+	}
+	if _, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name:   "DiamondBomb",
+		Kind:   domain.ProviderUnion,
+		Config: map[string]string{"upstream_ids": strings.Join(l2, ",")}, // 1 + 3*13 = 40 > 32!
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("diamond DAG exceeding node budget err = %v, want ErrInvalidInput", err)
+	}
+
+	// 3. ImportConfig hardening: cyclic meta rejected, invalid preserve_versions_default rejected,
+	// dangling FK rejected before writing, overwrite:false preserves settings, overwrite:true with nil creds preserves Vault creds,
+	// and stale NetGuard rules are replaced cleanly.
+	const pass = "audit-backup-passphrase-2026"
+	encryptBundle := func(b security.ConfigBundle) json.RawMessage {
+		b.FormatVersion = security.BackupFormatVer
+		b.CloudDockVersion = config.Version
+		b.ExportedAt = time.Now().UTC()
+		raw, encErr := security.EncryptConfigBundle(b, pass)
+		if encErr != nil {
+			t.Fatalf("EncryptConfigBundle: %v", encErr)
+		}
+		return json.RawMessage(raw)
+	}
+
+	// 3a. Cyclic meta endpoints in bundle rejected.
+	cyclicBundle := encryptBundle(security.ConfigBundle{
+		Endpoints: []security.ExportedEndpoint{
+			{Endpoint: domain.Endpoint{ID: "cyc-a", Name: "CycA", Kind: domain.ProviderCompress, Config: map[string]string{"base_endpoint_id": "cyc-b"}}},
+			{Endpoint: domain.Endpoint{ID: "cyc-b", Name: "CycB", Kind: domain.ProviderCompress, Config: map[string]string{"base_endpoint_id": "cyc-a"}}},
+		},
+	})
+	if _, err := a.ImportConfig(ctx, api.ConfigImportRequest{Passphrase: pass, Bundle: cyclicBundle, Overwrite: true}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("cyclic meta import err = %v, want ErrInvalidInput", err)
+	}
+
+	// 3b. Invalid preserve_versions_default rejected.
+	badSettingBundle := encryptBundle(security.ConfigBundle{
+		Settings: map[string]string{"preserve_versions_default": "maybe"},
+	})
+	if _, err := a.ImportConfig(ctx, api.ConfigImportRequest{Passphrase: pass, Bundle: badSettingBundle, Overwrite: true}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("invalid preserve_versions_default import err = %v, want ErrInvalidInput", err)
+	}
+
+	// 3c. Dangling PinnedFolder target rejected BEFORE writing new endpoints.
+	danglingFKBundle := encryptBundle(security.ConfigBundle{
+		Endpoints: []security.ExportedEndpoint{
+			{Endpoint: domain.Endpoint{ID: "ep-should-not-commit", Name: "NoCommit", Kind: domain.ProviderLocal, Config: map[string]string{"root_path": localDir}}},
+		},
+		PinnedFolders: []domain.PinnedFolder{{
+			ID:        "pin-bad-fk",
+			Label:     "BadFK",
+			LocalPath: localDir,
+			Targets:   []domain.FolderTarget{{EndpointID: "ep-missing-fk"}},
+		}},
+	})
+	if _, err := a.ImportConfig(ctx, api.ConfigImportRequest{Passphrase: pass, Bundle: danglingFKBundle, Overwrite: true}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("dangling FK import err = %v, want ErrInvalidInput", err)
+	}
+	epsAfterBadFK, _ := a.ListEndpoints(ctx)
+	for _, ep := range epsAfterBadFK {
+		if ep.ID == "ep-should-not-commit" {
+			t.Fatalf("endpoint was written despite pre-validation failure on dangling FK")
+		}
+	}
+
+	// 3d. overwrite:false preserves existing app_settings.
+	bwInit := 1024
+	pvInit := true
+	if _, err := a.UpdateSettings(ctx, api.AppSettingsUpdateRequest{
+		BandwidthLimitKBps:      &bwInit,
+		PreserveVersionsDefault: &pvInit,
+	}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	settingsOnlyBundle := encryptBundle(security.ConfigBundle{
+		Settings: map[string]string{
+			"bandwidth_limit_kbps":      "9999",
+			"preserve_versions_default": "false",
+		},
+	})
+	impSkipSet, err := a.ImportConfig(ctx, api.ConfigImportRequest{Passphrase: pass, Bundle: settingsOnlyBundle, Overwrite: false})
+	if err != nil {
+		t.Fatalf("ImportConfig(overwrite=false settings): %v", err)
+	}
+	if impSkipSet.SettingsImported != 0 {
+		t.Fatalf("expected 0 settings imported when overwrite=false, got %d", impSkipSet.SettingsImported)
+	}
+	gotSettings, _ := a.GetSettings(ctx)
+	if gotSettings.BandwidthLimitKBps != 1024 || !gotSettings.PreserveVersionsDefault {
+		t.Fatalf("overwrite=false clobbered existing settings: %+v", gotSettings)
+	}
+
+	// 3e. overwrite:true with nil Credentials preserves existing Vault credentials AND replaces stale NetGuard rules!
+	davEP, err := a.CreateEndpoint(ctx, api.EndpointUpsertRequest{
+		Name:         "KeepCredsDAV",
+		Kind:         domain.ProviderWebDAV,
+		Config:       map[string]string{"url": "https://old-dav.example.test/dav"},
+		AllowedHosts: []string{"old-dav.example.test:443"},
+		Credentials:  &domain.EndpointCredentials{Password: "keep-me-secret"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEndpoint(KeepCredsDAV): %v", err)
+	}
+	overwriteNoCredsBundle := encryptBundle(security.ConfigBundle{
+		Endpoints: []security.ExportedEndpoint{{
+			Endpoint: domain.Endpoint{
+				ID:           davEP.ID,
+				Name:         "KeepCredsDAV-Renamed",
+				Kind:         domain.ProviderWebDAV,
+				Config:       map[string]string{"url": "https://new-dav.example.test/dav"},
+				AllowedHosts: []string{"new-dav.example.test:443"},
+			},
+			Credentials: nil, // intentionally omitted
+		}},
+	})
+	if _, err := a.ImportConfig(ctx, api.ConfigImportRequest{Passphrase: pass, Bundle: overwriteNoCredsBundle, Overwrite: true}); err != nil {
+		t.Fatalf("ImportConfig(overwrite nil creds): %v", err)
+	}
+	epsAfterOW, _ := a.ListEndpoints(ctx)
+	foundDAV := false
+	for _, ep := range epsAfterOW {
+		if ep.ID == davEP.ID {
+			foundDAV = true
+			if !ep.HasCredentials || ep.Name != "KeepCredsDAV-Renamed" {
+				t.Fatalf("overwrite with nil credentials wiped credentials or failed rename: %+v", ep)
+			}
+		}
+	}
+	if !foundDAV {
+		t.Fatalf("endpoint %s missing after overwrite", davEP.ID)
+	}
+	rulesAfterOW, _ := a.ListSecurityRules(ctx)
+	hasOldRule, hasNewRule := false, false
+	for _, r := range rulesAfterOW {
+		if r.EndpointID != davEP.ID {
+			continue
+		}
+		if r.HostPattern == "old-dav.example.test" {
+			hasOldRule = true
+		}
+		if r.HostPattern == "new-dav.example.test" {
+			hasNewRule = true
+		}
+	}
+	if hasOldRule || !hasNewRule {
+		t.Fatalf("stale NetGuard rule not replaced on overwrite: hasOld=%v hasNew=%v rules=%+v", hasOldRule, hasNewRule, rulesAfterOW)
+	}
 }

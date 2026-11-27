@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,13 +26,17 @@ import (
 	"github.com/PXSYS13/clouddock/internal/indexer"
 	"github.com/PXSYS13/clouddock/internal/oauth"
 	"github.com/PXSYS13/clouddock/internal/provider"
+	"github.com/PXSYS13/clouddock/internal/provider/compress"
 	"github.com/PXSYS13/clouddock/internal/provider/crypt"
 	"github.com/PXSYS13/clouddock/internal/provider/local"
 	"github.com/PXSYS13/clouddock/internal/provider/sftp"
+	"github.com/PXSYS13/clouddock/internal/provider/union"
 	"github.com/PXSYS13/clouddock/internal/replicator"
 	"github.com/PXSYS13/clouddock/internal/scheduler"
 	"github.com/PXSYS13/clouddock/internal/security"
+	"github.com/PXSYS13/clouddock/internal/store"
 	"github.com/PXSYS13/clouddock/internal/syncer"
+	"github.com/PXSYS13/clouddock/internal/versions"
 	"github.com/google/uuid"
 )
 
@@ -82,21 +88,30 @@ func (pp *providerPool) closeAll() {
 const (
 	settingBandwidthLimitKBps = "bandwidth_limit_kbps"
 	settingPreserveVersions   = "preserve_versions_default"
-	maxCryptNestingDepth      = 4
+	maxMetaNestingDepth       = 4
+	maxTotalMetaNodes         = 32
+	maxUnionUpstreams         = 16
 )
 
 func (a *App) buildProvider(ctx context.Context, endpointID string) (provider.StorageProvider, domain.Endpoint, error) {
-	return a.buildProviderRecursive(ctx, endpointID, make(map[string]bool), 0)
+	budget := maxTotalMetaNodes
+	return a.buildProviderRecursive(ctx, endpointID, make(map[string]bool), 0, &budget)
 }
 
-func (a *App) buildProviderRecursive(ctx context.Context, endpointID string, visited map[string]bool, depth int) (provider.StorageProvider, domain.Endpoint, error) {
-	if depth > maxCryptNestingDepth {
-		return nil, domain.Endpoint{}, fmt.Errorf("%w: crypt wrapper nesting depth exceeds %d", domain.ErrInvalidInput, maxCryptNestingDepth)
+func (a *App) buildProviderRecursive(ctx context.Context, endpointID string, visited map[string]bool, depth int, budget *int) (provider.StorageProvider, domain.Endpoint, error) {
+	if depth > maxMetaNestingDepth {
+		return nil, domain.Endpoint{}, fmt.Errorf("%w: virtual wrapper nesting depth exceeds %d", domain.ErrInvalidInput, maxMetaNestingDepth)
 	}
 	if visited[endpointID] {
-		return nil, domain.Endpoint{}, fmt.Errorf("%w: cyclic crypt endpoint reference detected for %q", domain.ErrInvalidInput, endpointID)
+		return nil, domain.Endpoint{}, fmt.Errorf("%w: cyclic virtual endpoint reference detected for %q", domain.ErrInvalidInput, endpointID)
 	}
-	visited[endpointID] = true
+	if *budget <= 0 {
+		return nil, domain.Endpoint{}, fmt.Errorf("%w: virtual endpoint graph exceeds maximum %d nodes", domain.ErrInvalidInput, maxTotalMetaNodes)
+	}
+	*budget--
+
+	branchVisited := cloneBoolMap(visited)
+	branchVisited[endpointID] = true
 
 	ep, credsEnc, err := a.store.GetEndpoint(ctx, endpointID)
 	if err != nil {
@@ -112,12 +127,13 @@ func (a *App) buildProviderRecursive(ctx context.Context, endpointID string, vis
 	}
 
 	cfgCopy := cloneStringMap(ep.Config)
-	if ep.Kind == domain.ProviderCrypt {
+	switch ep.Kind {
+	case domain.ProviderCrypt:
 		baseID := strings.TrimSpace(cfgCopy["base_endpoint_id"])
 		if baseID == "" {
 			return nil, domain.Endpoint{}, fmt.Errorf("%w: crypt endpoint requires config.base_endpoint_id", domain.ErrInvalidInput)
 		}
-		baseProv, _, err := a.buildProviderRecursive(ctx, baseID, visited, depth+1)
+		baseProv, _, err := a.buildProviderRecursive(ctx, baseID, branchVisited, depth+1, budget)
 		if err != nil {
 			return nil, domain.Endpoint{}, err
 		}
@@ -133,6 +149,73 @@ func (a *App) buildProviderRecursive(ctx context.Context, endpointID string, vis
 		})
 		if err != nil {
 			_ = baseProv.Close()
+			return nil, domain.Endpoint{}, err
+		}
+		return wrapped, ep, nil
+
+	case domain.ProviderCompress:
+		baseID := strings.TrimSpace(cfgCopy["base_endpoint_id"])
+		if baseID == "" {
+			return nil, domain.Endpoint{}, fmt.Errorf("%w: compress endpoint requires config.base_endpoint_id", domain.ErrInvalidInput)
+		}
+		var skipPtr *bool
+		if rawSkip := strings.TrimSpace(cfgCopy["skip_incompressible"]); rawSkip != "" {
+			v, parseErr := strconv.ParseBool(rawSkip)
+			if parseErr != nil {
+				return nil, domain.Endpoint{}, fmt.Errorf("%w: invalid compress skip_incompressible %q", domain.ErrInvalidInput, cfgCopy["skip_incompressible"])
+			}
+			skipPtr = &v
+		}
+		baseProv, _, err := a.buildProviderRecursive(ctx, baseID, branchVisited, depth+1, budget)
+		if err != nil {
+			return nil, domain.Endpoint{}, err
+		}
+		rootPrefix := cfgCopy["root_prefix"]
+		if rootPrefix == "" {
+			rootPrefix = cfgCopy["root_path"]
+		}
+		wrapped, err := compress.Wrap(ep.ID, baseProv, compress.Config{
+			Level:              cfgCopy["level"],
+			RootPrefix:         rootPrefix,
+			SkipIncompressible: skipPtr,
+			TempDir:            a.cfg.TempDir(),
+		})
+		if err != nil {
+			_ = baseProv.Close()
+			return nil, domain.Endpoint{}, err
+		}
+		return wrapped, ep, nil
+
+	case domain.ProviderUnion:
+		upstreamIDs, err := parseUnionUpstreamIDs(cfgCopy["upstream_ids"])
+		if err != nil {
+			return nil, domain.Endpoint{}, err
+		}
+		upstreams := make([]provider.StorageProvider, 0, len(upstreamIDs))
+		closeUpstreams := func() {
+			for _, u := range upstreams {
+				_ = u.Close()
+			}
+		}
+		for _, uid := range upstreamIDs {
+			uProv, _, uErr := a.buildProviderRecursive(ctx, uid, branchVisited, depth+1, budget)
+			if uErr != nil {
+				closeUpstreams()
+				return nil, domain.Endpoint{}, uErr
+			}
+			upstreams = append(upstreams, uProv)
+		}
+		rootPrefix := cfgCopy["root_prefix"]
+		if rootPrefix == "" {
+			rootPrefix = cfgCopy["root_path"]
+		}
+		wrapped, err := union.Wrap(ep.ID, upstreams, union.Config{
+			CreatePolicy: cfgCopy["create_policy"],
+			RootPrefix:   rootPrefix,
+			TempDir:      a.cfg.TempDir(),
+		})
+		if err != nil {
+			closeUpstreams()
 			return nil, domain.Endpoint{}, err
 		}
 		return wrapped, ep, nil
@@ -259,8 +342,17 @@ func (a *App) CreateEndpoint(ctx context.Context, req api.EndpointUpsertRequest)
 	}
 
 	id := "ep-" + uuid.NewString()
-	if req.Kind == domain.ProviderCrypt {
+	switch req.Kind {
+	case domain.ProviderCrypt:
 		if err := a.validateCryptEndpoint(ctx, id, cfgMap, req.Credentials, true); err != nil {
+			return domain.Endpoint{}, err
+		}
+	case domain.ProviderCompress:
+		if err := a.validateCompressEndpoint(ctx, id, cfgMap); err != nil {
+			return domain.Endpoint{}, err
+		}
+	case domain.ProviderUnion:
+		if err := a.validateUnionEndpoint(ctx, id, cfgMap); err != nil {
 			return domain.Endpoint{}, err
 		}
 	}
@@ -304,11 +396,11 @@ func (a *App) CreateEndpoint(ctx context.Context, req api.EndpointUpsertRequest)
 		return domain.Endpoint{}, err
 	}
 
-	ngRules := buildEndpointNetGuardRules(id, hosts, allowLAN, now)
+	ngRules := buildEndpointNetGuardRules(id, hosts, allowLAN, parseExplicitAllowLAN(cfgMap), now)
 	if err := a.store.ReplaceEndpointNetGuardRules(ctx, id, ngRules); err != nil {
 		return domain.Endpoint{}, err
 	}
-	a.netguard.SyncEndpointRules(id, hosts, allowLAN)
+	syncEndpointNetGuardRules(a.netguard, id, ngRules)
 
 	saved, _, err := a.store.GetEndpoint(ctx, id)
 	if err != nil {
@@ -361,9 +453,18 @@ func (a *App) UpdateEndpoint(ctx context.Context, id string, req api.EndpointUps
 		}
 	}
 
-	if kind == domain.ProviderCrypt {
+	switch kind {
+	case domain.ProviderCrypt:
 		requirePassphrase := existing.Kind != domain.ProviderCrypt || existingCreds.Passphrase == ""
 		if err := a.validateCryptEndpoint(ctx, id, cfgMap, req.Credentials, requirePassphrase); err != nil {
+			return domain.Endpoint{}, err
+		}
+	case domain.ProviderCompress:
+		if err := a.validateCompressEndpoint(ctx, id, cfgMap); err != nil {
+			return domain.Endpoint{}, err
+		}
+	case domain.ProviderUnion:
+		if err := a.validateUnionEndpoint(ctx, id, cfgMap); err != nil {
 			return domain.Endpoint{}, err
 		}
 	}
@@ -404,11 +505,11 @@ func (a *App) UpdateEndpoint(ctx context.Context, id string, req api.EndpointUps
 		return domain.Endpoint{}, err
 	}
 
-	ngRules := buildEndpointNetGuardRules(id, hosts, allowLAN, now)
+	ngRules := buildEndpointNetGuardRules(id, hosts, allowLAN, parseExplicitAllowLAN(cfgMap), now)
 	if err := a.store.ReplaceEndpointNetGuardRules(ctx, id, ngRules); err != nil {
 		return domain.Endpoint{}, err
 	}
-	a.netguard.SyncEndpointRules(id, hosts, allowLAN)
+	syncEndpointNetGuardRules(a.netguard, id, ngRules)
 
 	saved, _, err := a.store.GetEndpoint(ctx, id)
 	if err != nil {
@@ -1280,7 +1381,7 @@ func (a *App) ArchivePull(ctx context.Context, req api.ArchivePullAPIRequest) (a
 		if err := rejectInsideDataDir(localPath, a.cfg.DataDir); err != nil {
 			return api.TaskStartResponse{}, err
 		}
-		if err := os.MkdirAll(localPath, 0o755); err != nil {
+		if err := os.MkdirAll(localPath, 0o750); err != nil {
 			return api.TaskStartResponse{}, fmt.Errorf("prepare archive local_path: %w", err)
 		}
 	}
@@ -1842,6 +1943,9 @@ func (a *App) CreateSecurityRule(ctx context.Context, rule domain.NetGuardRule) 
 	if err := validateNetGuardPattern(rule.HostPattern); err != nil {
 		return domain.NetGuardRule{}, err
 	}
+	if rule.AllowLANIP && strings.HasPrefix(rule.HostPattern, "*.") && !isLANHostPattern(rule.HostPattern) {
+		rule.AllowLANIP = false
+	}
 	if strings.TrimSpace(rule.ID) == "" {
 		rule.ID = "rule-" + uuid.NewString()
 	}
@@ -2064,13 +2168,558 @@ func (a *App) CompleteOAuthCallback(ctx context.Context, state, code string) (ap
 	}, nil
 }
 
+// --- Cross-Cloud Search, Version Manager & Portable Config Backup ---
+
+func (a *App) SearchFiles(ctx context.Context, q store.SearchQuery) (store.SearchResult, error) {
+	return a.store.SearchFiles(ctx, q)
+}
+
+func (a *App) ListEndpointVersions(ctx context.Context, id, prefix string) ([]versions.VersionGroup, error) {
+	p, _, err := a.buildProvider(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = p.Close() }()
+
+	return versions.ListVersions(ctx, p, prefix)
+}
+
+func (a *App) RestoreEndpointVersion(ctx context.Context, id string, req api.VersionRestoreRequest) (domain.Entry, error) {
+	p, _, err := a.buildProvider(ctx, id)
+	if err != nil {
+		return domain.Entry{}, err
+	}
+	defer func() { _ = p.Close() }()
+
+	preserveCurrent := true
+	if req.PreserveCurrent != nil {
+		preserveCurrent = *req.PreserveCurrent
+	}
+	tempDir := filepath.Join(a.cfg.DataDir, "tmp")
+	return versions.RestoreVersion(ctx, p, req.Prefix, req.VersionPath, req.TargetPath, preserveCurrent, tempDir)
+}
+
+func (a *App) PruneEndpointVersions(ctx context.Context, id string, req api.VersionPruneRequest) (versions.PruneResult, error) {
+	p, _, err := a.buildProvider(ctx, id)
+	if err != nil {
+		return versions.PruneResult{}, err
+	}
+	defer func() { _ = p.Close() }()
+
+	return versions.PruneVersions(ctx, p, req.Prefix, versions.PrunePolicy{
+		KeepLast: req.KeepLast,
+		KeepDays: req.KeepDays,
+		DryRun:   req.DryRun,
+	}, time.Now().UTC())
+}
+
+func (a *App) ExportConfig(ctx context.Context, passphrase string) (api.ConfigExportResponse, error) {
+	endpoints, err := a.store.ListEndpoints(ctx)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+
+	exportedEndpoints := make([]security.ExportedEndpoint, 0, len(endpoints))
+	for _, ep := range endpoints {
+		fullEP, credsEnc, err := a.store.GetEndpoint(ctx, ep.ID)
+		if err != nil {
+			return api.ConfigExportResponse{}, err
+		}
+		item := security.ExportedEndpoint{Endpoint: fullEP}
+		if len(credsEnc) > 0 {
+			creds, decErr := a.vault.DecryptCredentials(fullEP.ID, credsEnc)
+			if decErr != nil {
+				return api.ConfigExportResponse{}, fmt.Errorf("decrypt credentials for endpoint %s: %w", fullEP.ID, decErr)
+			}
+			item.Credentials = &creds
+		}
+		exportedEndpoints = append(exportedEndpoints, item)
+	}
+
+	pinned, err := a.store.ListPinnedFolders(ctx)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+	jobs, err := a.store.ListJobs(ctx)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+	rules, err := a.store.ListNetGuardRules(ctx)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+	settingsResp, err := a.GetSettings(ctx)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+
+	settingsMap := map[string]string{
+		settingBandwidthLimitKBps: strconv.Itoa(settingsResp.BandwidthLimitKBps),
+		settingPreserveVersions:   strconv.FormatBool(settingsResp.PreserveVersionsDefault),
+	}
+
+	now := time.Now().UTC()
+	bundle := security.ConfigBundle{
+		FormatVersion:    security.BackupFormatVer,
+		CloudDockVersion: config.Version,
+		ExportedAt:       now,
+		Endpoints:        exportedEndpoints,
+		PinnedFolders:    pinned,
+		Jobs:             jobs,
+		NetGuardRules:    rules,
+		Settings:         settingsMap,
+	}
+
+	encrypted, err := security.EncryptConfigBundle(bundle, passphrase)
+	if err != nil {
+		return api.ConfigExportResponse{}, err
+	}
+
+	return api.ConfigExportResponse{
+		Filename: fmt.Sprintf("clouddock-backup-%s.cdbackup", now.Format("20060102-150405")),
+		Bundle:   json.RawMessage(encrypted),
+	}, nil
+}
+
+func (a *App) ImportConfig(ctx context.Context, req api.ConfigImportRequest) (api.ConfigImportResponse, error) {
+	bundle, err := security.DecryptConfigBundle(req.Bundle, req.Passphrase)
+	if err != nil {
+		return api.ConfigImportResponse{}, err
+	}
+
+	// Load existing state first and fail closed on any store read error.
+	existingEPList, err := a.store.ListEndpoints(ctx)
+	if err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("list existing endpoints: %w", err)
+	}
+	existingEPs := make(map[string]domain.Endpoint, len(existingEPList))
+	for _, ep := range existingEPList {
+		existingEPs[ep.ID] = ep
+	}
+
+	existingPinnedList, err := a.store.ListPinnedFolders(ctx)
+	if err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("list existing pinned folders: %w", err)
+	}
+	existingPinned := make(map[string]bool, len(existingPinnedList))
+	for _, pf := range existingPinnedList {
+		existingPinned[pf.ID] = true
+	}
+
+	existingJobList, err := a.store.ListJobs(ctx)
+	if err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("list existing jobs: %w", err)
+	}
+	existingJobs := make(map[string]bool, len(existingJobList))
+	for _, j := range existingJobList {
+		existingJobs[j.ID] = true
+	}
+
+	existingRuleList, err := a.store.ListNetGuardRules(ctx)
+	if err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("list existing netguard rules: %w", err)
+	}
+	existingRules := make(map[string]bool, len(existingRuleList))
+	for _, r := range existingRuleList {
+		existingRules[r.ID] = true
+	}
+
+	// Pre-validate every item in the decrypted bundle before mutating state.
+	validatedEndpoints := make([]security.ExportedEndpoint, 0, len(bundle.Endpoints))
+	seenBundleEPIDs := make(map[string]bool, len(bundle.Endpoints))
+	mergedEPs := make(map[string]domain.Endpoint, len(existingEPs)+len(bundle.Endpoints))
+	for id, ep := range existingEPs {
+		mergedEPs[id] = ep
+	}
+
+	for i, item := range bundle.Endpoints {
+		ep := item.Endpoint
+		ep.ID = strings.TrimSpace(ep.ID)
+		ep.Name = strings.TrimSpace(ep.Name)
+		if !isValidEndpointID(ep.ID) || ep.Name == "" || !ep.Kind.Valid() {
+			return api.ConfigImportResponse{}, fmt.Errorf("%w: invalid endpoint at index %d", domain.ErrInvalidInput, i)
+		}
+		if seenBundleEPIDs[ep.ID] {
+			return api.ConfigImportResponse{}, fmt.Errorf("%w: duplicate endpoint id %q in backup bundle", domain.ErrInvalidInput, ep.ID)
+		}
+		seenBundleEPIDs[ep.ID] = true
+
+		cfgMap := cloneStringMap(ep.Config)
+		if ep.Kind == domain.ProviderLocal {
+			if strings.EqualFold(strings.TrimSpace(cfgMap["allow_unc"]), "true") {
+				return api.ConfigImportResponse{}, fmt.Errorf("%w: allow_unc is not permitted on local endpoints", domain.ErrPathTraversal)
+			}
+			delete(cfgMap, "allow_unc")
+			if strings.TrimSpace(cfgMap["root_path"]) == "" {
+				return api.ConfigImportResponse{}, fmt.Errorf("%w: local endpoint %s requires config.root_path", domain.ErrInvalidInput, ep.ID)
+			}
+			if err := local.ValidateLocalOSPath(cfgMap["root_path"]); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+			if err := rejectInsideDataDir(cfgMap["root_path"], a.cfg.DataDir); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		}
+		hosts := cleanHostList(ep.AllowedHosts)
+		for _, h := range hosts {
+			if err := validateNetGuardPattern(h); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		}
+		ep.Config = cfgMap
+		ep.AllowedHosts = hosts
+
+		existingEP, existsInExisting := existingEPs[ep.ID]
+		willWrite := req.Overwrite || !existsInExisting
+		if willWrite {
+			epMerged := ep
+			if item.Credentials != nil && hasAnyCredentials(*item.Credentials) {
+				epMerged.HasCredentials = true
+			} else if req.Overwrite && existsInExisting && existingEP.HasCredentials {
+				epMerged.HasCredentials = true
+			} else {
+				epMerged.HasCredentials = false
+			}
+			mergedEPs[ep.ID] = epMerged
+		}
+
+		validatedEndpoints = append(validatedEndpoints, security.ExportedEndpoint{
+			Endpoint:    ep,
+			Credentials: item.Credentials,
+		})
+	}
+
+	mergedLookup := func(id string) (domain.Endpoint, error) {
+		ep, ok := mergedEPs[id]
+		if !ok {
+			return domain.Endpoint{}, fmt.Errorf("%w: endpoint %q not found", domain.ErrNotFound, id)
+		}
+		return ep, nil
+	}
+
+	// Pre-validate virtual/meta endpoints (configs, passphrases, acyclicity, nesting depth & node budget)
+	// against the merged post-import endpoint graph.
+	for _, item := range validatedEndpoints {
+		ep := item.Endpoint
+		existingEP, existsInExisting := existingEPs[ep.ID]
+		if !req.Overwrite && existsInExisting {
+			continue
+		}
+		switch ep.Kind {
+		case domain.ProviderCrypt:
+			requirePassphrase := true
+			if existsInExisting && existingEP.Kind == domain.ProviderCrypt && existingEP.HasCredentials &&
+				(item.Credentials == nil || !hasAnyCredentials(*item.Credentials)) {
+				requirePassphrase = false
+			}
+			if err := validateCryptEndpointWithLookup(mergedLookup, ep.ID, ep.Config, item.Credentials, requirePassphrase); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		case domain.ProviderCompress:
+			if err := validateCompressEndpointWithLookup(mergedLookup, ep.ID, ep.Config); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		case domain.ProviderUnion:
+			if err := validateUnionEndpointWithLookup(mergedLookup, ep.ID, ep.Config); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		}
+	}
+	// Verify untouched existing meta endpoints remain acyclic and within depth/node limits after overwrites.
+	for id, ep := range mergedEPs {
+		if seenBundleEPIDs[id] {
+			continue
+		}
+		switch ep.Kind {
+		case domain.ProviderCrypt:
+			if err := validateCryptEndpointWithLookup(mergedLookup, ep.ID, ep.Config, nil, false); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		case domain.ProviderCompress:
+			if err := validateCompressEndpointWithLookup(mergedLookup, ep.ID, ep.Config); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		case domain.ProviderUnion:
+			if err := validateUnionEndpointWithLookup(mergedLookup, ep.ID, ep.Config); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+		}
+	}
+
+	validatedRules := make([]domain.NetGuardRule, 0, len(bundle.NetGuardRules))
+	explicitRulesByEP := make(map[string]int)
+	for i, rule := range bundle.NetGuardRules {
+		pattern := strings.TrimSpace(rule.HostPattern)
+		if pattern == "" || pattern == "*" || pattern == "*." {
+			return api.ConfigImportResponse{}, fmt.Errorf("%w: empty netguard rule at index %d", domain.ErrInvalidInput, i)
+		}
+		if len(rule.Ports) == 0 {
+			if h, pStr, splitErr := net.SplitHostPort(pattern); splitErr == nil {
+				p, pErr := strconv.Atoi(pStr)
+				if pErr != nil || p < 1 || p > 65535 {
+					return api.ConfigImportResponse{}, fmt.Errorf("%w: invalid port in netguard rule %d", domain.ErrInvalidInput, i)
+				}
+				pattern = h
+				rule.Ports = []int{p}
+			}
+		}
+		for _, p := range rule.Ports {
+			if p < 1 || p > 65535 {
+				return api.ConfigImportResponse{}, fmt.Errorf("%w: invalid port %d in netguard rule %d", domain.ErrInvalidInput, p, i)
+			}
+		}
+		rule.HostPattern = strings.ToLower(strings.TrimSuffix(strings.Trim(pattern, "[]"), "."))
+		if err := validateNetGuardPattern(rule.HostPattern); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		if rule.AllowLANIP && strings.HasPrefix(rule.HostPattern, "*.") && !isLANHostPattern(rule.HostPattern) {
+			rule.AllowLANIP = false
+		}
+		if strings.TrimSpace(rule.ID) == "" {
+			rule.ID = "rule-" + uuid.NewString()
+		}
+		if rule.CreatedAt.IsZero() {
+			rule.CreatedAt = time.Now().UTC()
+		}
+		if rule.EndpointID != "" {
+			explicitRulesByEP[rule.EndpointID]++
+		}
+		validatedRules = append(validatedRules, rule)
+	}
+
+	mergedPinnedIDs := make(map[string]bool, len(existingPinned)+len(bundle.PinnedFolders))
+	for id := range existingPinned {
+		mergedPinnedIDs[id] = true
+	}
+	validatedPinned := make([]domain.PinnedFolder, 0, len(bundle.PinnedFolders))
+	for _, pf := range bundle.PinnedFolders {
+		if strings.TrimSpace(pf.ID) == "" {
+			pf.ID = "pin-" + uuid.NewString()
+		}
+		if err := normalizeAndValidatePinned(&pf); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		if err := rejectInsideDataDir(pf.LocalPath, a.cfg.DataDir); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		if req.Overwrite || !existingPinned[pf.ID] {
+			for _, tgt := range pf.Targets {
+				if _, ok := mergedEPs[tgt.EndpointID]; !ok {
+					return api.ConfigImportResponse{}, fmt.Errorf("%w: pinned folder %q references unknown endpoint %q", domain.ErrInvalidInput, pf.ID, tgt.EndpointID)
+				}
+			}
+			mergedPinnedIDs[pf.ID] = true
+		}
+		validatedPinned = append(validatedPinned, pf)
+	}
+
+	validatedJobs := make([]domain.SyncJob, 0, len(bundle.Jobs))
+	for _, job := range bundle.Jobs {
+		if strings.TrimSpace(job.ID) == "" {
+			job.ID = "job-" + uuid.NewString()
+		}
+		if err := a.normalizeAndValidateJob(&job); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		if req.Overwrite || !existingJobs[job.ID] {
+			if job.Type == domain.JobPinnedSync && strings.TrimSpace(job.PinnedFolderID) != "" {
+				if !mergedPinnedIDs[job.PinnedFolderID] {
+					return api.ConfigImportResponse{}, fmt.Errorf("%w: job %q references unknown pinned_folder_id %q", domain.ErrInvalidInput, job.ID, job.PinnedFolderID)
+				}
+			}
+			if srcEP := strings.TrimSpace(job.Source.EndpointID); srcEP != "" {
+				if _, ok := mergedEPs[srcEP]; !ok {
+					return api.ConfigImportResponse{}, fmt.Errorf("%w: job %q references unknown source endpoint %q", domain.ErrInvalidInput, job.ID, srcEP)
+				}
+			}
+			for _, tgt := range job.Targets {
+				if tgtEP := strings.TrimSpace(tgt.EndpointID); tgtEP != "" {
+					if _, ok := mergedEPs[tgtEP]; !ok {
+						return api.ConfigImportResponse{}, fmt.Errorf("%w: job %q references unknown target endpoint %q", domain.ErrInvalidInput, job.ID, tgtEP)
+					}
+				}
+			}
+		}
+		validatedJobs = append(validatedJobs, job)
+	}
+
+	var settingsUpdate api.AppSettingsUpdateRequest
+	settingsCount := 0
+	if rawBW, ok := bundle.Settings[settingBandwidthLimitKBps]; ok {
+		parsedBW, pErr := strconv.Atoi(strings.TrimSpace(rawBW))
+		if pErr != nil || parsedBW < 0 {
+			return api.ConfigImportResponse{}, fmt.Errorf("%w: invalid %s setting %q", domain.ErrInvalidInput, settingBandwidthLimitKBps, rawBW)
+		}
+		applySetting := req.Overwrite
+		if !applySetting {
+			_, getErr := a.store.GetSetting(ctx, settingBandwidthLimitKBps)
+			if errors.Is(getErr, domain.ErrNotFound) {
+				applySetting = true
+			} else if getErr != nil {
+				return api.ConfigImportResponse{}, fmt.Errorf("check setting %s: %w", settingBandwidthLimitKBps, getErr)
+			}
+		}
+		if applySetting {
+			settingsUpdate.BandwidthLimitKBps = &parsedBW
+			settingsCount++
+		}
+	}
+	if rawPV, ok := bundle.Settings[settingPreserveVersions]; ok {
+		pv, pErr := strconv.ParseBool(strings.TrimSpace(rawPV))
+		if pErr != nil {
+			return api.ConfigImportResponse{}, fmt.Errorf("%w: invalid %s setting %q", domain.ErrInvalidInput, settingPreserveVersions, rawPV)
+		}
+		applySetting := req.Overwrite
+		if !applySetting {
+			_, getErr := a.store.GetSetting(ctx, settingPreserveVersions)
+			if errors.Is(getErr, domain.ErrNotFound) {
+				applySetting = true
+			} else if getErr != nil {
+				return api.ConfigImportResponse{}, fmt.Errorf("check setting %s: %w", settingPreserveVersions, getErr)
+			}
+		}
+		if applySetting {
+			settingsUpdate.PreserveVersionsDefault = &pv
+			settingsCount++
+		}
+	}
+
+	var resp api.ConfigImportResponse
+	now := time.Now().UTC()
+	writtenEPs := make(map[string]domain.Endpoint, len(validatedEndpoints))
+
+	for _, item := range validatedEndpoints {
+		ep := item.Endpoint
+		existingEP, existsInExisting := existingEPs[ep.ID]
+		if !req.Overwrite && existsInExisting {
+			continue
+		}
+		var credsEnc []byte
+		if item.Credentials != nil && hasAnyCredentials(*item.Credentials) {
+			var encErr error
+			credsEnc, encErr = a.vault.EncryptCredentials(ep.ID, *item.Credentials)
+			if encErr != nil {
+				return api.ConfigImportResponse{}, fmt.Errorf("re-encrypt credentials for %s: %w", ep.ID, encErr)
+			}
+			ep.HasCredentials = true
+		} else if req.Overwrite && existsInExisting && existingEP.HasCredentials {
+			ep.HasCredentials = true
+		} else {
+			ep.HasCredentials = false
+		}
+		if ep.CreatedAt.IsZero() {
+			ep.CreatedAt = now
+		}
+		ep.UpdatedAt = now
+		if err := a.store.SaveEndpoint(ctx, ep, credsEnc); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		writtenEPs[ep.ID] = ep
+		resp.EndpointsImported++
+	}
+
+	// Reconcile endpoint-scoped NetGuard rules in SQLite so overwritten/imported endpoints never retain stale rules
+	// or rely solely on in-memory defaults without DB persistence.
+	for epID, ep := range writtenEPs {
+		if ep.Kind == domain.ProviderLocal || ep.Kind == domain.ProviderCrypt || ep.Kind == domain.ProviderCompress || ep.Kind == domain.ProviderUnion {
+			if err := a.store.ReplaceEndpointNetGuardRules(ctx, epID, nil); err != nil {
+				return api.ConfigImportResponse{}, err
+			}
+			continue
+		}
+		if explicitRulesByEP[epID] > 0 {
+			if req.Overwrite {
+				if err := a.store.ReplaceEndpointNetGuardRules(ctx, epID, nil); err != nil {
+					return api.ConfigImportResponse{}, err
+				}
+			}
+			continue
+		}
+		defaultHosts, allowLAN := security.ProviderDefaultHosts(ep.Kind, ep.Config)
+		hosts := cleanHostList(ep.AllowedHosts)
+		if len(hosts) == 0 {
+			hosts = defaultHosts
+		}
+		ngRules := buildEndpointNetGuardRules(ep.ID, hosts, allowLAN, parseExplicitAllowLAN(ep.Config), now)
+		if err := a.store.ReplaceEndpointNetGuardRules(ctx, ep.ID, ngRules); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+	}
+
+	for _, rule := range validatedRules {
+		if !req.Overwrite && existingRules[rule.ID] {
+			continue
+		}
+		if err := a.store.SaveNetGuardRule(ctx, rule); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		resp.RulesImported++
+	}
+
+	for _, pf := range validatedPinned {
+		if !req.Overwrite && existingPinned[pf.ID] {
+			continue
+		}
+		if pf.CreatedAt.IsZero() {
+			pf.CreatedAt = now
+		}
+		pf.UpdatedAt = now
+		if err := a.store.SavePinnedFolder(ctx, pf); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		resp.PinnedImported++
+	}
+
+	for _, job := range validatedJobs {
+		if !req.Overwrite && existingJobs[job.ID] {
+			continue
+		}
+		if job.CreatedAt.IsZero() {
+			job.CreatedAt = now
+		}
+		job.UpdatedAt = now
+		if err := a.store.SaveJob(ctx, job); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		resp.JobsImported++
+	}
+
+	if settingsCount > 0 {
+		if _, err := a.UpdateSettings(ctx, settingsUpdate); err != nil {
+			return api.ConfigImportResponse{}, err
+		}
+		resp.SettingsImported = settingsCount
+	}
+
+	if err := loadNetGuardRulesOnStartup(ctx, a.store, a.netguard); err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("reload netguard rules after import: %w", err)
+	}
+	if err := a.reloadAutomationErr(ctx); err != nil {
+		return api.ConfigImportResponse{}, fmt.Errorf("reload automation after import: %w", err)
+	}
+	return resp, nil
+}
+
 func (a *App) getPreserveVersionsDefault() bool {
 	a.settingsMu.RLock()
 	defer a.settingsMu.RUnlock()
 	return a.preserveVersionsDefault
 }
 
+type endpointLookupFn func(id string) (domain.Endpoint, error)
+
+func (a *App) storeEndpointLookup(ctx context.Context) endpointLookupFn {
+	return func(id string) (domain.Endpoint, error) {
+		ep, _, err := a.store.GetEndpoint(ctx, id)
+		return ep, err
+	}
+}
+
 func (a *App) validateCryptEndpoint(ctx context.Context, selfID string, cfgMap map[string]string, creds *domain.EndpointCredentials, requirePassphrase bool) error {
+	return validateCryptEndpointWithLookup(a.storeEndpointLookup(ctx), selfID, cfgMap, creds, requirePassphrase)
+}
+
+func validateCryptEndpointWithLookup(lookup endpointLookupFn, selfID string, cfgMap map[string]string, creds *domain.EndpointCredentials, requirePassphrase bool) error {
 	baseID := strings.TrimSpace(cfgMap["base_endpoint_id"])
 	if baseID == "" {
 		return fmt.Errorf("%w: crypt endpoint requires config.base_endpoint_id", domain.ErrInvalidInput)
@@ -2082,6 +2731,130 @@ func (a *App) validateCryptEndpoint(ctx context.Context, selfID string, cfgMap m
 		mode != crypt.FilenameEncryptionStandard && mode != crypt.FilenameEncryptionOff {
 		return fmt.Errorf("%w: invalid filename_encryption %q", domain.ErrInvalidInput, mode)
 	}
+	if err := validateMetaRootPrefix(cfgMap); err != nil {
+		return err
+	}
+	if requirePassphrase && (creds == nil || creds.Passphrase == "") {
+		return fmt.Errorf("%w: crypt endpoint requires credentials.passphrase", domain.ErrInvalidInput)
+	}
+	budget := maxTotalMetaNodes - 1
+	return validateMetaDescendant(lookup, baseID, map[string]bool{selfID: true}, 1, &budget)
+}
+
+func (a *App) validateCompressEndpoint(ctx context.Context, selfID string, cfgMap map[string]string) error {
+	return validateCompressEndpointWithLookup(a.storeEndpointLookup(ctx), selfID, cfgMap)
+}
+
+func validateCompressEndpointWithLookup(lookup endpointLookupFn, selfID string, cfgMap map[string]string) error {
+	baseID := strings.TrimSpace(cfgMap["base_endpoint_id"])
+	if baseID == "" {
+		return fmt.Errorf("%w: compress endpoint requires config.base_endpoint_id", domain.ErrInvalidInput)
+	}
+	if baseID == selfID {
+		return fmt.Errorf("%w: compress endpoint cannot reference itself", domain.ErrInvalidInput)
+	}
+	switch strings.ToLower(strings.TrimSpace(cfgMap["level"])) {
+	case "", "default", "fastest", "better", "best":
+	default:
+		return fmt.Errorf("%w: invalid compress level %q", domain.ErrInvalidInput, cfgMap["level"])
+	}
+	if rawSkip := strings.TrimSpace(cfgMap["skip_incompressible"]); rawSkip != "" {
+		if _, err := strconv.ParseBool(rawSkip); err != nil {
+			return fmt.Errorf("%w: invalid compress skip_incompressible %q", domain.ErrInvalidInput, cfgMap["skip_incompressible"])
+		}
+	}
+	if err := validateMetaRootPrefix(cfgMap); err != nil {
+		return err
+	}
+	budget := maxTotalMetaNodes - 1
+	return validateMetaDescendant(lookup, baseID, map[string]bool{selfID: true}, 1, &budget)
+}
+
+func (a *App) validateUnionEndpoint(ctx context.Context, selfID string, cfgMap map[string]string) error {
+	return validateUnionEndpointWithLookup(a.storeEndpointLookup(ctx), selfID, cfgMap)
+}
+
+func validateUnionEndpointWithLookup(lookup endpointLookupFn, selfID string, cfgMap map[string]string) error {
+	upstreamIDs, err := parseUnionUpstreamIDs(cfgMap["upstream_ids"])
+	if err != nil {
+		return err
+	}
+	switch strings.TrimSpace(cfgMap["create_policy"]) {
+	case "", union.PolicyMFS, union.PolicyFirst, union.PolicyRoundRobin, union.PolicyAll:
+	default:
+		return fmt.Errorf("%w: invalid union create_policy %q", domain.ErrInvalidInput, cfgMap["create_policy"])
+	}
+	if err := validateMetaRootPrefix(cfgMap); err != nil {
+		return err
+	}
+	visited := map[string]bool{selfID: true}
+	budget := maxTotalMetaNodes - 1
+	for _, uid := range upstreamIDs {
+		if uid == selfID {
+			return fmt.Errorf("%w: union endpoint cannot reference itself", domain.ErrInvalidInput)
+		}
+		if err := validateMetaDescendant(lookup, uid, visited, 1, &budget); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMetaDescendant(lookup endpointLookupFn, targetID string, visited map[string]bool, depth int, budget *int) error {
+	if visited[targetID] {
+		return fmt.Errorf("%w: cyclic virtual endpoint reference detected for %q", domain.ErrInvalidInput, targetID)
+	}
+	if depth > maxMetaNestingDepth {
+		return fmt.Errorf("%w: virtual wrapper nesting depth exceeds %d", domain.ErrInvalidInput, maxMetaNestingDepth)
+	}
+	if *budget <= 0 {
+		return fmt.Errorf("%w: virtual endpoint graph exceeds maximum %d nodes", domain.ErrInvalidInput, maxTotalMetaNodes)
+	}
+	*budget--
+
+	baseEp, err := lookup(targetID)
+	if err != nil {
+		return fmt.Errorf("resolve base endpoint %q: %w", targetID, err)
+	}
+	branchVisited := cloneBoolMap(visited)
+	branchVisited[targetID] = true
+
+	switch baseEp.Kind {
+	case domain.ProviderCrypt, domain.ProviderCompress:
+		nextID := strings.TrimSpace(baseEp.Config["base_endpoint_id"])
+		if nextID == "" {
+			return fmt.Errorf("%w: nested %s endpoint %q missing base_endpoint_id", domain.ErrInvalidInput, baseEp.Kind, baseEp.ID)
+		}
+		return validateMetaDescendant(lookup, nextID, branchVisited, depth+1, budget)
+	case domain.ProviderUnion:
+		uids, err := parseUnionUpstreamIDs(baseEp.Config["upstream_ids"])
+		if err != nil {
+			return err
+		}
+		for _, uid := range uids {
+			if err := validateMetaDescendant(lookup, uid, branchVisited, depth+1, budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func isValidEndpointID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if r == '|' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateMetaRootPrefix(cfgMap map[string]string) error {
 	rootPrefix := cfgMap["root_prefix"]
 	if rootPrefix == "" {
 		rootPrefix = cfgMap["root_path"]
@@ -2091,31 +2864,39 @@ func (a *App) validateCryptEndpoint(ctx context.Context, selfID string, cfgMap m
 			return err
 		}
 	}
-	if requirePassphrase && (creds == nil || creds.Passphrase == "") {
-		return fmt.Errorf("%w: crypt endpoint requires credentials.passphrase", domain.ErrInvalidInput)
-	}
+	return nil
+}
 
-	// Verify base endpoint exists and has no cyclic chain back to selfID.
-	visited := map[string]bool{selfID: true}
-	curID := baseID
-	for depth := 0; depth < maxCryptNestingDepth; depth++ {
-		if visited[curID] {
-			return fmt.Errorf("%w: cyclic crypt endpoint reference detected", domain.ErrInvalidInput)
+func parseUnionUpstreamIDs(raw string) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		id := strings.TrimSpace(p)
+		if id == "" {
+			continue
 		}
-		visited[curID] = true
-		baseEp, _, err := a.store.GetEndpoint(ctx, curID)
-		if err != nil {
-			return fmt.Errorf("resolve crypt base endpoint %q: %w", curID, err)
+		if seen[id] {
+			return nil, fmt.Errorf("%w: duplicate union upstream_id %q", domain.ErrInvalidInput, id)
 		}
-		if baseEp.Kind != domain.ProviderCrypt {
-			return nil
-		}
-		curID = strings.TrimSpace(baseEp.Config["base_endpoint_id"])
-		if curID == "" {
-			return fmt.Errorf("%w: nested crypt endpoint %q missing base_endpoint_id", domain.ErrInvalidInput, baseEp.ID)
-		}
+		seen[id] = true
+		out = append(out, id)
 	}
-	return fmt.Errorf("%w: crypt wrapper nesting depth exceeds %d", domain.ErrInvalidInput, maxCryptNestingDepth)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: union endpoint requires at least one upstream_id in config.upstream_ids", domain.ErrInvalidInput)
+	}
+	if len(out) > maxUnionUpstreams {
+		return nil, fmt.Errorf("%w: union upstream_ids exceeds maximum %d", domain.ErrInvalidInput, maxUnionUpstreams)
+	}
+	return out, nil
+}
+
+func cloneBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (a *App) validateOAuthRedirectURI(raw string) error {
@@ -2207,16 +2988,24 @@ func parseTokenURLHostPort(raw string) (hostPort string, allowLAN bool, err erro
 // --- Internal helpers ---
 
 func (a *App) reloadAutomation(ctx context.Context) {
+	if err := a.reloadAutomationErr(ctx); err != nil {
+		slog.Error("reload automation failed", "err", err)
+	}
+}
+
+func (a *App) reloadAutomationErr(ctx context.Context) error {
+	var errs []error
 	if a.watcher != nil {
 		if err := a.watcher.Reload(ctx); err != nil {
-			slog.Error("reload folder watcher failed", "err", err)
+			errs = append(errs, fmt.Errorf("reload folder watcher: %w", err))
 		}
 	}
 	if a.scheduler != nil {
 		if err := a.scheduler.Reload(ctx); err != nil {
-			slog.Error("reload scheduler failed", "err", err)
+			errs = append(errs, fmt.Errorf("reload scheduler: %w", err))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func validateNetGuardPattern(raw string) error {
@@ -2224,18 +3013,33 @@ func validateNetGuardPattern(raw string) error {
 	if p == "" || p == "*" || p == "*." {
 		return fmt.Errorf("%w: invalid host_pattern %q", domain.ErrInvalidInput, raw)
 	}
+	for _, r := range p {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("%w: invalid host_pattern %q", domain.ErrInvalidInput, raw)
+		}
+	}
 	host := p
-	if h, _, err := net.SplitHostPort(p); err == nil {
+	if h, pStr, err := net.SplitHostPort(p); err == nil {
+		port, pErr := strconv.Atoi(pStr)
+		if pErr != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%w: invalid port in host_pattern %q", domain.ErrInvalidInput, raw)
+		}
 		host = h
 	}
-	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if strings.Contains(host, "%") {
+		return fmt.Errorf("%w: zoned IPv6 host_pattern %q is not allowed", domain.ErrInvalidInput, raw)
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
 	if host == "" || host == "*" || host == "*." {
 		return fmt.Errorf("%w: invalid host_pattern %q", domain.ErrInvalidInput, raw)
 	}
 	if strings.HasPrefix(host, "*.") {
 		rest := strings.TrimPrefix(host, "*.")
-		if rest == "" || !strings.Contains(rest, ".") || strings.Contains(rest, "*") {
+		if rest == "" || !strings.Contains(rest, ".") || strings.Contains(rest, "*") || strings.Contains(rest, "/") {
 			return fmt.Errorf("%w: overly broad wildcard host_pattern %q", domain.ErrInvalidInput, raw)
+		}
+		if err := validateHostLabels(rest); err != nil {
+			return fmt.Errorf("%w: invalid wildcard host_pattern %q", domain.ErrInvalidInput, raw)
 		}
 		return nil
 	}
@@ -2244,39 +3048,96 @@ func validateNetGuardPattern(raw string) error {
 	}
 	if strings.Contains(host, "/") {
 		pfx, err := netip.ParsePrefix(host)
-		if err != nil {
+		if err != nil || pfx.Addr().Zone() != "" {
 			return fmt.Errorf("%w: invalid CIDR host_pattern %q", domain.ErrInvalidInput, raw)
 		}
+		addr := pfx.Addr()
 		minBits := 8
-		if pfx.Addr().Is6() {
+		if addr.Is4In6() {
+			minBits = 104
+		} else if addr.Is6() {
 			minBits = 32
 		}
 		if pfx.Bits() < minBits {
 			return fmt.Errorf("%w: overly broad CIDR host_pattern %q (minimum /%d)", domain.ErrInvalidInput, raw, minBits)
 		}
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return fmt.Errorf("%w: zoned IPv6 host_pattern %q is not allowed", domain.ErrInvalidInput, raw)
+		}
+		return nil
+	}
+	if strings.ContainsAny(host, ":/\\?#@") || validateHostLabels(host) != nil {
+		return fmt.Errorf("%w: invalid host_pattern %q", domain.ErrInvalidInput, raw)
 	}
 	return nil
+}
+
+func validateHostLabels(host string) error {
+	if host == "" || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return domain.ErrInvalidInput
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return domain.ErrInvalidInput
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				return domain.ErrInvalidInput
+			}
+		}
+	}
+	return nil
+}
+
+func resolvePathBestEffort(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+		return filepath.Clean(resolved), nil
+	}
+	// Walk up to the nearest existing ancestor so symlinked prefixes are resolved
+	// even when target leaf directories do not exist yet.
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, rErr := filepath.EvalSymlinks(cur); rErr == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+	}
 }
 
 func rejectInsideDataDir(targetPath, dataDir string) error {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil
 	}
-	absTarget, err := filepath.Abs(targetPath)
+	resolvedTarget, err := resolvePathBestEffort(targetPath)
 	if err != nil {
 		return fmt.Errorf("%w: invalid local_path: %v", domain.ErrInvalidInput, err)
 	}
-	absData, err := filepath.Abs(dataDir)
+	resolvedData, err := resolvePathBestEffort(dataDir)
 	if err != nil {
 		return nil
 	}
-	if resolved, rErr := filepath.EvalSymlinks(absTarget); rErr == nil {
-		absTarget = resolved
+	cmpTarget, cmpData := resolvedTarget, resolvedData
+	if runtime.GOOS == "windows" {
+		cmpTarget = strings.ToLower(cmpTarget)
+		cmpData = strings.ToLower(cmpData)
 	}
-	if resolved, rErr := filepath.EvalSymlinks(absData); rErr == nil {
-		absData = resolved
-	}
-	rel, err := filepath.Rel(absData, absTarget)
+	rel, err := filepath.Rel(cmpData, cmpTarget)
 	if err == nil && (rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")) {
 		return fmt.Errorf("%w: local_path cannot target CloudDock data directory", domain.ErrPathTraversal)
 	}
@@ -2422,7 +3283,51 @@ func buildPinnedPlanRequest(pf domain.PinnedFolder, tgt domain.FolderTarget) syn
 	return req
 }
 
-func buildEndpointNetGuardRules(endpointID string, hosts []string, allowLAN bool, now time.Time) []domain.NetGuardRule {
+var appCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func parseExplicitAllowLAN(cfg map[string]string) bool {
+	if cfg == nil {
+		return false
+	}
+	v := strings.TrimSpace(cfg["allow_lan"])
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
+}
+
+func isLANHostPattern(pattern string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(pattern), "[]"), "."))
+	if h == "" {
+		return false
+	}
+	if strings.HasPrefix(h, "*.") {
+		suffix := strings.TrimPrefix(h, "*.")
+		return suffix == "local" || suffix == "lan" || suffix == "home" || suffix == "internal" ||
+			strings.HasSuffix(suffix, ".local") || strings.HasSuffix(suffix, ".lan") ||
+			strings.HasSuffix(suffix, ".home") || strings.HasSuffix(suffix, ".internal")
+	}
+	if strings.Contains(h, "/") {
+		pfx, err := netip.ParsePrefix(h)
+		if err != nil {
+			return false
+		}
+		ip := pfx.Addr().Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || appCGNATPrefix.Contains(ip)
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".lan") ||
+		strings.HasSuffix(h, ".home") || strings.HasSuffix(h, ".internal") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || appCGNATPrefix.Contains(ip)
+	}
+	return !strings.Contains(h, ".")
+}
+
+func buildEndpointNetGuardRules(endpointID string, hosts []string, allowLAN, explicitAllowLAN bool, now time.Time) []domain.NetGuardRule {
 	if len(hosts) == 0 {
 		return nil
 	}
@@ -2432,18 +3337,33 @@ func buildEndpointNetGuardRules(endpointID string, hosts []string, allowLAN bool
 		if !ok {
 			continue
 		}
+		ruleAllowLAN := false
+		if allowLAN {
+			if strings.HasPrefix(pattern, "*.") {
+				ruleAllowLAN = isLANHostPattern(pattern)
+			} else if explicitAllowLAN || isLANHostPattern(pattern) {
+				ruleAllowLAN = true
+			}
+		}
 		rules = append(rules, domain.NetGuardRule{
 			ID:          fmt.Sprintf("ep:%s:%d", endpointID, i),
 			EndpointID:  endpointID,
 			HostPattern: pattern,
 			Ports:       ports,
-			AllowLANIP:  allowLAN,
+			AllowLANIP:  ruleAllowLAN,
 			Enabled:     true,
 			Reason:      "endpoint",
 			CreatedAt:   now,
 		})
 	}
 	return rules
+}
+
+func syncEndpointNetGuardRules(ng *security.NetGuard, endpointID string, rules []domain.NetGuardRule) {
+	ng.SyncEndpointRules(endpointID, nil, false)
+	for _, r := range rules {
+		ng.AddRule(r)
+	}
 }
 
 func parseEndpointHostSpec(raw string) (pattern string, ports []int, ok bool) {
