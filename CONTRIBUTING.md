@@ -28,7 +28,10 @@
 - `internal/provider/` — единый интерфейс `Provider`, валидатор путей `ValidateRelPath`, каталог 44 пресетов и 26 реализаций бэкендов (включая `crypt`, `compress`, `union`).
 - `internal/oauth/` — OAuth2 Authorization Code + PKCE S256 и локальный callback.
 - `internal/store/` — SQLite (WAL, pure Go `modernc.org/sqlite`), миграции, индекс, глобальный поиск, токены планов.
-- `internal/indexer/`, `internal/syncer/`, `internal/replicator/`, `internal/diff/`, `internal/dedup/`, `internal/versions/`, `internal/scheduler/`, `internal/watcher/`, `internal/ratelimit/` — движок синхронизации, 3-2-1 Fan-Out, сравнения, дедупликации и версионирования.
+- `internal/app/` — сборка всех подсистем (`app.go`) и бизнес-сервис, реализующий `api.Service`: общий тип в `service.go` и по одному файлу `service_<домен>.go` на раздел API (endpoints, fs, pinned, jobs, backup, diff, dedup, security, settings, search, config).
+- `internal/domain/` — общие типы и sentinel-ошибки (`errors.go`); `internal/config/` — конфигурация запуска и пути к данным.
+- `internal/indexer/`, `internal/syncer/`, `internal/replicator/`, `internal/dedup/`, `internal/versions/`, `internal/scheduler/`, `internal/filter/` — индексация, движок синхронизации (планировщик + исполнитель), 3-2-1 Fan-Out, дедупликация, версионирование, cron-расписания и правила игнорирования. Сравнение облаков (Diff) реализовано в `internal/app/service_diff.go`, лимит скорости — в `internal/provider/ratelimit.go`.
+- `internal/events/` — шина событий для SSE-прогресса.
 - `internal/api/` — HTTP API, защита от CSRF/DNS-rebinding, SSE-прогресс.
 - `internal/web/` — встроенный через `//go:embed` WebUI без сборщиков, фреймворков и внешних CDN.
 
@@ -47,8 +50,8 @@
 gofmt -l .
 CGO_ENABLED=0 go vet ./...
 
-# Полный прогон всех тестов
-CGO_ENABLED=0 go test -count=1 ./...
+# Полный прогон всех тестов с покрытием (цель — не ниже 80% на пакет)
+CGO_ENABLED=0 go test -count=1 -cover ./...
 
 # Проверка синтаксиса JS встроенного WebUI
 for f in internal/web/static/js/*.js internal/web/static/js/views/*.js; do node --check "$f"; done
