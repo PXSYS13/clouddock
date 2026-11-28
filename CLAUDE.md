@@ -54,8 +54,9 @@ backends plus 3 virtual wrappers (`crypt`, `compress`, `union`).
 ## Project Structure
 
 - `cmd/clouddock/` — flag parsing, subcommands, graceful shutdown.
-- `internal/app/` — composition root (`app.go`) and the business service (`service.go`)
-  that implements `api.Service`.
+- `internal/app/` — composition root (`app.go`) and the business service that implements
+  `api.Service`: shared type and helpers in `service.go`, one `service_<domain>.go` per API
+  area (endpoints, fs, pinned, jobs, backup, diff, dedup, security, settings, search, config).
 - `internal/api/` — routes (`server.go`), handlers, middleware, SSE (`/api/v1/events`).
 - `internal/provider/` — `StorageProvider` interface, registry, presets, rate limiting;
   one sub-package per backend; `all/` registers them.
@@ -82,7 +83,11 @@ backends plus 3 virtual wrappers (`crypt`, `compress`, `union`).
 
 ## Known Hotspots
 
-- `internal/app/service.go` is ~3.5k lines; several providers exceed 1.2k lines.
-  Prefer adding new logic in a focused new file inside the same package.
-- Coverage below 80%: `cmd/clouddock`, `internal/app`, `internal/provider`,
-  `provider/local`, `provider/sftp`, `internal/config`.
+- Several provider files exceed 1.2k lines (e.g. `swift`, `opendrive`, `b2`, `compress`,
+  `onedrive`), as does `internal/security/netguard.go`. Prefer adding new logic in a
+  focused new file inside the same package rather than growing these.
+- New `app` service methods go into the matching `service_<domain>.go`; keep each file
+  under ~800 lines.
+- Every package targets >= 80% coverage (except `internal/domain`, types only, and the
+  `provider/providertest` helper). The lowest are `internal/app` (~81%) and
+  `provider/sftp` (~82%) — add tests alongside any change there.
