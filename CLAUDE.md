@@ -41,6 +41,9 @@ backends plus 3 virtual wrappers (`crypt`, `compress`, `union`).
   `http.Get/Post/PostForm/Head`, `net.Dial/DialTimeout` and similar outside
   `internal/security/netguard.go`. Providers must use the injected
   `provider.NetTransport` (`HTTPClient(...)`, `DialContext(...)`) and declare `AllowedHosts()`.
+- Strict CSP in the WebUI: no `innerHTML`/`outerHTML`/`insertAdjacentHTML`, inline scripts
+  or styles, or external URLs in `internal/web/static/` (`TestStaticSecurityAndCSPAudit`).
+  Check JS syntax with `node --check` on `internal/web/static/js/**/*.js`.
 - Every provider path goes through `provider/pathguard.go` validation (no traversal).
 - Credentials live only in the AES-256-GCM vault (`internal/security/vault.go`); never log
   or return them in API responses.
