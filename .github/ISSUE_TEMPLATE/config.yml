@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: "Гид тестировщика (docs/TESTING.md)"
+    url: https://github.com/PXSYS13/clouddock/blob/main/docs/TESTING.md
+    about: "Установка беты, macOS Gatekeeper, OAuth Client ID, сбор диагностики и куда сообщать"
+  - name: "Сообщить об уязвимости приватно"
+    url: https://github.com/PXSYS13/clouddock/security/advisories/new
+    about: "Уязвимости не публикуйте в issue — используйте приватный отчёт"
   - name: "Инструкция по запуску и настройке (INSTRUCTION.md)"
     url: https://github.com/PXSYS13/clouddock/blob/main/INSTRUCTION.md
     about: "Пошаговый разбор установки, подключения облаков/NAS, шифрования и частых ошибок"
