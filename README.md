@@ -24,8 +24,9 @@
 </div>
 
 > [!IMPORTANT]
-> **Открытое тестирование (`v0.3.0`) — помогите сделать CloudDock лучше!**
+> **Открытое тестирование (`v0.3.0-beta`) — помогите сделать CloudDock лучше!**
 > Программа уже полностью работоспособна и открыта для тестирования на реальных облаках и домашних NAS.
+> - С чего начать тестировщику (установка беты, macOS Gatekeeper, диагностика): [**docs/TESTING.md**](docs/TESTING.md)
 > - Пошаговый запуск и настройка: [**INSTRUCTION.md**](INSTRUCTION.md)
 > - Чек-лист проверки всех функций: [**docs/MANUAL_TEST.md**](docs/MANUAL_TEST.md)
 > - Оставить отзыв или отчёт: [**Отчёт тестировщика**](https://github.com/PXSYS13/clouddock/issues/new?template=test-report.yml) · [**Сообщить о баге**](https://github.com/PXSYS13/clouddock/issues/new?template=bug-report.yml) · [**Telegram @davronsv**](https://t.me/davronsv)
@@ -191,7 +192,7 @@ docker run -d --name clouddock \
   -p 127.0.0.1:8090:8090 \
   -v ./data:/data -v ./logs:/logs \
   -e CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
-  ghcr.io/pxsys13/clouddock:v0.3.0-beta.1
+  ghcr.io/pxsys13/clouddock:v0.3.0-beta.2
 ```
 
 Или через локальную сборку `docker compose up -d`: в `docker-compose.yml` уже настроены тома `./data:/data` и `./logs:/logs`, а при необходимости можно пробросить каталоги вашего NAS (например `/mnt/nas/backups:/mnt/backups`).
@@ -245,6 +246,7 @@ CLOUDDOCK_API_TOKEN="ваш-длинный-случайный-токен" \
 | Документ | О чём |
 |---|---|
 | [**INSTRUCTION.md**](INSTRUCTION.md) | Пошаговая инструкция для пользователей и тестировщиков: установка, облака, NAS, 3-2-1, E2EE, `.cdbackup`, частые ошибки |
+| [**docs/TESTING.md**](docs/TESTING.md) | Гид тестировщика: установка беты, обновление, OAuth Client ID, сбор диагностики, куда сообщать, известные ограничения |
 | [**docs/MANUAL_TEST.md**](docs/MANUAL_TEST.md) | Готовый чек-лист ручного тестирования всех 9 экранов WebUI, CLI, NetGuard и провайдеров |
 | [**CHANGELOG.md**](CHANGELOG.md) | История релизов и изменений CloudDock |
 | [**CONTRIBUTING.md**](CONTRIBUTING.md) | Руководство для тестировщиков и разработчиков: карта кода, команды проверок и инварианты безопасности |
