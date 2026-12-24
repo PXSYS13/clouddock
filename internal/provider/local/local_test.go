@@ -569,3 +569,32 @@ func TestEdgeCasesClosedProviderAndRootInsideExcludedDir(t *testing.T) {
 		t.Fatalf("Ping after Close err = %v; want ErrInvalidInput", err)
 	}
 }
+
+// Files in a backup are created with 0600. Names of folders and files inside them deserve the
+// same: they often say as much as the content.
+func TestNewFoldersAreClosedToOtherUsers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits for other users")
+	}
+	root := t.TempDir()
+	p := newTestLocalProvider(t, root, nil)
+	ctx := context.Background()
+	if _, err := p.Put(ctx, "put/doc.txt", strings.NewReader("ok"), 2, provider.PutOptions{}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := p.MkdirAll(ctx, "made"); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := p.Move(ctx, "put/doc.txt", "moved/doc.txt"); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	for _, dir := range []string{"put", "made", "moved"} {
+		info, err := os.Stat(filepath.Join(root, dir))
+		if err != nil {
+			t.Fatalf("Stat: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm&0o007 != 0 {
+			t.Errorf("folder %q is open to other users: %o", dir, perm)
+		}
+	}
+}

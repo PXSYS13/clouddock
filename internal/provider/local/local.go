@@ -25,6 +25,9 @@ import (
 
 const tempFilePrefix = ".clouddock.tmp."
 
+// dirPerm keeps file names in a backup as private as the files themselves, which are created with 0600.
+const dirPerm = 0o750
+
 var (
 	_ provider.StorageProvider = (*Provider)(nil)
 	_ provider.LocalRootLister = (*Provider)(nil)
@@ -560,7 +563,7 @@ func (p *Provider) Put(ctx context.Context, relPath string, r io.Reader, _ int64
 
 	parent := provider.ParentRel(rel)
 	if parent != "" {
-		if err := p.root.MkdirAll(toRootPath(parent), 0o755); err != nil {
+		if err := p.root.MkdirAll(toRootPath(parent), dirPerm); err != nil {
 			return domain.Entry{}, fmt.Errorf("mkdir parent %s: %w", parent, err)
 		}
 	}
@@ -696,7 +699,7 @@ func (p *Provider) MkdirAll(ctx context.Context, dirPath string) error {
 		}
 		return nil
 	}
-	return p.root.MkdirAll(rootRel, 0o755)
+	return p.root.MkdirAll(rootRel, dirPerm)
 }
 
 func (p *Provider) Delete(ctx context.Context, relPath string, recursive bool) error {
@@ -819,7 +822,7 @@ func (p *Provider) Move(ctx context.Context, srcPath, dstPath string) error {
 	}
 
 	if parent := provider.ParentRel(dst); parent != "" {
-		if err := p.root.MkdirAll(toRootPath(parent), 0o755); err != nil {
+		if err := p.root.MkdirAll(toRootPath(parent), dirPerm); err != nil {
 			return fmt.Errorf("mkdir move destination parent %s: %w", parent, err)
 		}
 	}
