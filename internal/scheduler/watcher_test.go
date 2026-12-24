@@ -3,10 +3,12 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -392,4 +394,226 @@ func TestFolderWatcherRemovesNestedWatchesWhenDirDeletedOrRenamed(t *testing.T) 
 		_, cOK := fw.watchedDirs[childKey]
 		return !pOK && !cOK
 	}, "parent and nested child watches removed after dir rename/delete")
+}
+
+func openTestWatcher(t *testing.T, root string, runner TaskRunner) *FolderWatcher {
+	t.Helper()
+	st := openTestStore(t)
+	if err := st.SavePinnedFolder(context.Background(), domain.PinnedFolder{
+		ID:        "pf-burst",
+		Label:     "Burst",
+		LocalPath: root,
+		WatchFS:   true,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("SavePinnedFolder: %v", err)
+	}
+	fw, err := NewFolderWatcher(st, runner, nil)
+	if err != nil {
+		t.Fatalf("NewFolderWatcher: %v", err)
+	}
+	fw.Debounce = 80 * time.Millisecond
+	if err := fw.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	return fw
+}
+
+// finishesIn fails the test instead of hanging it when fn never returns.
+func finishesIn(t *testing.T, timeout time.Duration, what string, fn func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	case <-time.After(timeout):
+		t.Fatalf("%s did not return in %s", what, timeout)
+	}
+}
+
+func unwatchedDirs(fw *FolderWatcher, dirs []string) []string {
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	var missing []string
+	for _, dir := range dirs {
+		if _, ok := fw.watchedDirs[normalizeWatchKey(dir)]; !ok {
+			missing = append(missing, dir)
+		}
+	}
+	return missing
+}
+
+// Unpacking an archive into a watched folder creates files and folders faster than they are
+// handled. The watcher must neither hang nor leave any of the new folders unwatched.
+func TestFolderWatcherSurvivesUnpackingLargeArchive(t *testing.T) {
+	root := t.TempDir()
+	fw := openTestWatcher(t, root, newMockTaskRunner())
+
+	const writers, perWriter = 8, 40
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		dirs []string
+	)
+	for w := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perWriter {
+				dir := filepath.Join(root, fmt.Sprintf("d%d-%02d", w, i), "a", "b")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Errorf("MkdirAll: %v", err)
+					return
+				}
+				for k := range 4 {
+					name := filepath.Join(root, fmt.Sprintf("f%d-%02d-%d.txt", w, i, k))
+					if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+						t.Errorf("WriteFile: %v", err)
+						return
+					}
+				}
+				mu.Lock()
+				dirs = append(dirs, dir, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir)))
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	finishesIn(t, 10*time.Second, "Reload after a burst", func() error { return fw.Reload(context.Background()) })
+	if missing := unwatchedDirs(fw, dirs); len(missing) > 0 {
+		t.Errorf("%d of %d new folders are not watched, first: %s", len(missing), len(dirs), missing[0])
+	}
+	finishesIn(t, 10*time.Second, "Close after a burst", fw.Close)
+}
+
+// Folders keep appearing while the watcher is attaching to them. Nothing reloads it afterwards,
+// so a folder missed here would stay unwatched for good.
+func TestFolderWatcherAttachesFoldersCreatedInBurst(t *testing.T) {
+	root := t.TempDir()
+	runner := newMockTaskRunner()
+	fw := openTestWatcher(t, root, runner)
+	t.Cleanup(func() { _ = fw.Close() })
+
+	want := make(map[string]struct{})
+	var dirs []string
+	for i := range 300 {
+		// The pause between nested folders grows by a microsecond or two, so that some of them
+		// appear exactly while the watcher is busy attaching to their parent.
+		dir := root
+		for _, name := range []string{fmt.Sprintf("d%03d", i), "a", "b"} {
+			dir = filepath.Join(dir, name)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			for start := time.Now(); time.Since(start) < time.Duration(i)*2*time.Microsecond; {
+				runtime.Gosched()
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		dirs = append(dirs, dir)
+		want[fmt.Sprintf("d%03d/a/b/f.txt", i)] = struct{}{}
+	}
+
+	waitUntil(t, 10*time.Second, func() bool {
+		return len(unwatchedDirs(fw, dirs)) == 0
+	}, "every new folder to be watched")
+	waitUntil(t, 10*time.Second, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		for _, batch := range runner.pinnedPaths["pf-burst"] {
+			for _, path := range batch {
+				delete(want, path)
+			}
+		}
+		return len(want) == 0
+	}, "every file in the new folders to be reported")
+}
+
+func TestFolderWatcherReloadAppliesNewIgnoreRules(t *testing.T) {
+	root := t.TempDir()
+	fw := openTestWatcher(t, root, newMockTaskRunner())
+	t.Cleanup(func() { _ = fw.Close() })
+
+	kept := filepath.Join(root, "docs", "2026")
+	dropped := filepath.Join(root, "build", "cache", "deep")
+	for _, dir := range []string{kept, dropped} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		return len(unwatchedDirs(fw, []string{kept, dropped})) == 0
+	}, "new folders to be watched")
+
+	pf, err := fw.store.GetPinnedFolder(context.Background(), "pf-burst")
+	if err != nil {
+		t.Fatalf("GetPinnedFolder: %v", err)
+	}
+	pf.IgnoreRules = []string{"build/cache"}
+	if err := fw.store.SavePinnedFolder(context.Background(), pf); err != nil {
+		t.Fatalf("SavePinnedFolder: %v", err)
+	}
+	if err := fw.Reload(context.Background()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if missing := unwatchedDirs(fw, []string{root, kept, filepath.Join(root, "build")}); len(missing) > 0 {
+		t.Errorf("folders lost their watch: %v", missing)
+	}
+	ignored := []string{filepath.Dir(dropped), dropped}
+	if left := unwatchedDirs(fw, ignored); len(left) != len(ignored) {
+		t.Errorf("ignored folders are still watched, unwatched only %v", left)
+	}
+}
+
+// Build tools delete and recreate their output folder in one go. The new folder has the same
+// name, but the old watch is gone together with the old folder.
+func TestFolderWatcherFollowsRecreatedFolder(t *testing.T) {
+	root := t.TempDir()
+	runner := newMockTaskRunner()
+	fw := openTestWatcher(t, root, runner)
+	t.Cleanup(func() { _ = fw.Close() })
+
+	const folders = 40
+	name := func(i int) string { return fmt.Sprintf("out%02d", i) }
+	var dirs []string
+	for i := range folders {
+		dirs = append(dirs, filepath.Join(root, name(i)))
+		if err := os.Mkdir(dirs[i], 0o755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+	}
+	waitUntil(t, 5*time.Second, func() bool { return len(unwatchedDirs(fw, dirs)) == 0 }, "folders to be watched")
+
+	for _, dir := range dirs {
+		if err := os.Remove(dir); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		// Windows may keep the name busy for a moment after deletion.
+		waitUntil(t, 5*time.Second, func() bool { return os.Mkdir(dir, 0o755) == nil }, "folder to be recreated")
+	}
+	time.Sleep(4 * fw.Debounce)
+
+	want := make(map[string]struct{})
+	for i, dir := range dirs {
+		if err := os.WriteFile(filepath.Join(dir, "app.js"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		want[name(i)+"/app.js"] = struct{}{}
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		for _, batch := range runner.pinnedPaths["pf-burst"] {
+			for _, path := range batch {
+				delete(want, path)
+			}
+		}
+		return len(want) == 0
+	}, "files in the recreated folders to be reported")
 }

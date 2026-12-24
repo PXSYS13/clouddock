@@ -106,6 +106,7 @@ func (s *Store) SearchFiles(ctx context.Context, q SearchQuery) (SearchResult, e
 	const fromJoin = `FROM file_index fi JOIN endpoints e ON e.id = fi.endpoint_id`
 
 	var totalCount int64
+	// #nosec G202 -- fromJoin and whereSQL are strictly compile-time SQL fragments with ? placeholders
 	countSQL := `SELECT COUNT(*) ` + fromJoin + whereSQL
 	if err := s.readDB.QueryRowContext(ctx, countSQL, whereArgs...).Scan(&totalCount); err != nil {
 		return SearchResult{}, fmt.Errorf("search files count: %w", err)

@@ -43,15 +43,19 @@ type Scheduler struct {
 	nowFn  func() time.Time
 
 	mu       sync.Mutex
-	running  bool
-	runGen   uint64
-	cancel   context.CancelFunc
+	session  *session // current session, nil when stopped
+	sessions map[*session]struct{}
 	entries  map[string]*scheduledItem
 	inFlight map[string]bool
-	wakeCh   chan struct{}
+}
 
-	loopWG sync.WaitGroup
-	runWG  sync.WaitGroup
+// session is the time between one Start and the matching Stop. Each session owns its
+// WaitGroup: sharing one would let a Start add to it while an earlier Stop is still
+// returning from Wait, which panics.
+type session struct {
+	cancel context.CancelFunc
+	wake   chan struct{}
+	wg     sync.WaitGroup // the loop and the runs it triggered
 }
 
 // NewScheduler constructs a Scheduler backed by store st and TaskRunner runner.
@@ -61,9 +65,9 @@ func NewScheduler(st *store.Store, runner TaskRunner, bus *events.Bus) *Schedule
 		runner:   runner,
 		bus:      bus,
 		nowFn:    time.Now,
+		sessions: make(map[*session]struct{}),
 		entries:  make(map[string]*scheduledItem),
 		inFlight: make(map[string]bool),
-		wakeCh:   make(chan struct{}, 1),
 	}
 }
 
@@ -80,45 +84,39 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	}
 
 	s.mu.Lock()
-	if s.running {
+	if s.session != nil {
 		s.mu.Unlock()
 		return nil
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	s.runGen++
-	myGen := s.runGen
-	s.running = true
-	s.cancel = cancel
+	cur := &session{cancel: cancel, wake: make(chan struct{}, 1)}
+	s.session = cur
 	s.mu.Unlock()
 
 	if err := s.Reload(runCtx); err != nil {
 		cancel()
 		s.mu.Lock()
-		if s.runGen == myGen {
-			s.running = false
-			s.cancel = nil
+		if s.session == cur {
+			s.session = nil
 		}
 		s.mu.Unlock()
 		return err
 	}
 
 	s.mu.Lock()
-	if !s.running || s.runGen != myGen || runCtx.Err() != nil {
-		if s.runGen == myGen {
-			s.running = false
-			s.cancel = nil
+	if s.session != cur || runCtx.Err() != nil {
+		if s.session == cur {
+			s.session = nil
 		}
 		s.mu.Unlock()
 		cancel()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return nil
+		return ctx.Err()
 	}
-	s.loopWG.Add(1)
+	cur.wg.Add(1)
+	s.sessions[cur] = struct{}{}
 	s.mu.Unlock()
 
-	go s.loop(runCtx)
+	go s.loop(runCtx, cur)
 	return nil
 }
 
@@ -172,9 +170,13 @@ func (s *Scheduler) Reload(ctx context.Context) error {
 	}
 
 	s.entries = nextEntries
+	if s.session != nil {
+		select {
+		case s.session.wake <- struct{}{}:
+		default:
+		}
+	}
 	s.mu.Unlock()
-
-	s.signalWake()
 	return nil
 }
 
@@ -215,31 +217,41 @@ func (s *Scheduler) buildEntry(
 	}, true
 }
 
-// Stop stops the scheduler loop and waits for all in-flight triggered runs to finish.
+// Stop stops the scheduler loop and waits for all in-flight triggered runs to finish,
+// including runs of earlier sessions that another Stop is still waiting for.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	cancel := s.cancel
-	s.running = false
-	s.cancel = nil
+	if s.session != nil {
+		s.session.cancel()
+		s.session = nil
+	}
+	ending := make([]*session, 0, len(s.sessions))
+	for old := range s.sessions {
+		ending = append(ending, old)
+	}
 	s.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	for _, old := range ending {
+		old.wg.Wait()
 	}
-	s.loopWG.Wait()
-	s.runWG.Wait()
+
+	s.mu.Lock()
+	for _, old := range ending {
+		delete(s.sessions, old)
+	}
+	s.mu.Unlock()
 }
 
-func (s *Scheduler) loop(ctx context.Context) {
-	defer s.loopWG.Done()
+func (s *Scheduler) loop(ctx context.Context, cur *session) {
+	defer cur.wg.Done()
 
 	for {
-		waitDur, hasNext := s.dispatchDueAndNextWait(ctx)
+		waitDur, hasNext := s.dispatchDueAndNextWait(ctx, cur)
 		if !hasNext {
 			select {
 			case <-ctx.Done():
 				return
-			case <-s.wakeCh:
+			case <-cur.wake:
 				continue
 			}
 		}
@@ -254,7 +266,7 @@ func (s *Scheduler) loop(ctx context.Context) {
 				}
 			}
 			return
-		case <-s.wakeCh:
+		case <-cur.wake:
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -266,7 +278,9 @@ func (s *Scheduler) loop(ctx context.Context) {
 	}
 }
 
-func (s *Scheduler) dispatchDueAndNextWait(ctx context.Context) (time.Duration, bool) {
+// dispatchDueAndNextWait runs on the loop goroutine of cur. The loop holds a count in cur.wg,
+// so adding runs here never races with a Wait that has already seen zero.
+func (s *Scheduler) dispatchDueAndNextWait(ctx context.Context, cur *session) (time.Duration, bool) {
 	now := s.now()
 
 	s.mu.Lock()
@@ -285,20 +299,20 @@ func (s *Scheduler) dispatchDueAndNextWait(ctx context.Context) (time.Duration, 
 			}
 			if !s.inFlight[key] {
 				s.inFlight[key] = true
-				s.runWG.Add(1)
+				cur.wg.Add(1)
 				toRun = append(toRun, *item)
 			}
 		}
-		if cur, ok := s.entries[key]; ok {
-			if earliest.IsZero() || cur.nextRun.Before(earliest) {
-				earliest = cur.nextRun
+		if entry, ok := s.entries[key]; ok {
+			if earliest.IsZero() || entry.nextRun.Before(earliest) {
+				earliest = entry.nextRun
 			}
 		}
 	}
 	s.mu.Unlock()
 
 	for _, item := range toRun {
-		go s.executeItem(ctx, item)
+		go s.executeItem(ctx, cur, item)
 	}
 
 	if earliest.IsZero() {
@@ -311,12 +325,12 @@ func (s *Scheduler) dispatchDueAndNextWait(ctx context.Context) (time.Duration, 
 	return waitDur, true
 }
 
-func (s *Scheduler) executeItem(ctx context.Context, item scheduledItem) {
+func (s *Scheduler) executeItem(ctx context.Context, cur *session, item scheduledItem) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.inFlight, item.key)
 		s.mu.Unlock()
-		s.runWG.Done()
+		cur.wg.Done()
 	}()
 
 	var err error
@@ -348,13 +362,6 @@ func (s *Scheduler) publishError(key string, err error) {
 		"key":   key,
 		"error": err.Error(),
 	})
-}
-
-func (s *Scheduler) signalWake() {
-	select {
-	case s.wakeCh <- struct{}{}:
-	default:
-	}
 }
 
 func (s *Scheduler) now() time.Time {
