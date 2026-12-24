@@ -483,6 +483,10 @@ func TestExchangeCodeTamperedStateRejected(t *testing.T) {
 	if badSig == sig {
 		badSig = strings.Repeat("f", len(sig))
 	}
+	badFirst := "X"
+	if nonce[:1] == badFirst { // one random nonce in 64 already starts with it
+		badFirst = "Y"
+	}
 
 	cases := []struct {
 		name  string
@@ -492,7 +496,7 @@ func TestExchangeCodeTamperedStateRejected(t *testing.T) {
 		{name: "missing signature separator", state: nonce},
 		{name: "empty signature", state: nonce + "."},
 		{name: "tampered signature", state: nonce + "." + badSig},
-		{name: "tampered nonce with original signature", state: "X" + nonce[1:] + "." + sig},
+		{name: "tampered nonce with original signature", state: badFirst + nonce[1:] + "." + sig},
 		{name: "validly signed unknown nonce", state: "unknown-nonce." + vault.SignPlan(stateSignPayload("unknown-nonce"))},
 	}
 
