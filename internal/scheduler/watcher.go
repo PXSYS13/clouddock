@@ -57,6 +57,21 @@ type watchedFolder struct {
 	timerGen uint64
 }
 
+// covers reports whether dir lies inside the folder and neither dir nor any directory
+// above it is ignored.
+func (wf *watchedFolder) covers(dir string) bool {
+	rel, inside := relativeToRoot(wf.root, dir)
+	if !inside {
+		return false
+	}
+	for i := range rel {
+		if rel[i] == '/' && wf.matcher.Ignored(rel[:i], true) {
+			return false
+		}
+	}
+	return !wf.matcher.Ignored(rel, true)
+}
+
 // FolderWatcher recursively watches enabled PinnedFolders with WatchFS=true using
 // fsnotify, filters ignored files, auto-attaches new subdirectories, and debounces
 // bursts per pinned folder before triggering syncs.
@@ -72,6 +87,9 @@ type FolderWatcher struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	queue  chan fsnotify.Event // from eventLoop to handleLoop
+
+	reloadMu sync.Mutex // one Reload at a time, so the last one applies the latest settings
 
 	mu                sync.Mutex
 	closed            bool
@@ -106,13 +124,15 @@ func NewFolderWatcher(st *store.Store, runner TaskRunner, bus *events.Bus) (*Fol
 		fsWatcher:         fsw,
 		ctx:               ctx,
 		cancel:            cancel,
+		queue:             make(chan fsnotify.Event),
 		effectiveDebounce: defaultWatcherDebounce,
 		folders:           make(map[string]*watchedFolder),
 		watchedDirs:       make(map[string]string),
 	}
 
-	w.wg.Add(1)
+	w.wg.Add(2)
 	go w.eventLoop()
+	go w.handleLoop()
 	return w, nil
 }
 
@@ -122,6 +142,8 @@ func (w *FolderWatcher) Reload(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	w.reloadMu.Lock()
+	defer w.reloadMu.Unlock()
 
 	folders, err := w.store.ListPinnedFolders(ctx)
 	if err != nil {
@@ -129,8 +151,6 @@ func (w *FolderWatcher) Reload(ctx context.Context) error {
 	}
 
 	desiredFolders := make(map[string]*watchedFolder)
-	desiredDirs := make(map[string]string)
-
 	for _, pf := range folders {
 		if !pf.Enabled || !pf.WatchFS || strings.TrimSpace(pf.LocalPath) == "" {
 			continue
@@ -145,17 +165,13 @@ func (w *FolderWatcher) Reload(ctx context.Context) error {
 			continue
 		}
 
-		matcher := filter.New(pf.IgnoreRules, true)
-		wf := &watchedFolder{
+		desiredFolders[pf.ID] = &watchedFolder{
 			id:      pf.ID,
 			root:    absRoot,
 			rootKey: normalizeWatchKey(absRoot),
-			matcher: matcher,
+			matcher: filter.New(pf.IgnoreRules, true),
 			pending: make(map[string]struct{}),
 		}
-		desiredFolders[pf.ID] = wf
-
-		collectWatchDirs(absRoot, matcher, desiredDirs)
 	}
 
 	w.mu.Lock()
@@ -197,37 +213,111 @@ func (w *FolderWatcher) Reload(ctx context.Context) error {
 		}
 	}
 
-	// Remove watches that are no longer desired.
+	// Switch to the new folders before attaching watches: from the first watch on, events
+	// must find the folder they belong to.
+	w.folders = desiredFolders
 	for key, origPath := range w.watchedDirs {
-		if _, keep := desiredDirs[key]; !keep {
+		covered := false
+		for _, wf := range desiredFolders {
+			if wf.covers(origPath) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			_ = w.fsWatcher.Remove(origPath)
 			delete(w.watchedDirs, key)
 		}
 	}
+	w.mu.Unlock()
 
-	// Add newly required watches.
-	type watchAddErr struct {
-		path string
-		err  error
+	existing := make(map[string]struct{})
+	for _, wf := range desiredFolders {
+		w.attachTree(wf, wf.root, existing)
 	}
-	var addErrs []watchAddErr
-	for key, origPath := range desiredDirs {
-		if _, exists := w.watchedDirs[key]; !exists {
-			if err := w.fsWatcher.Add(origPath); err == nil {
-				w.watchedDirs[key] = origPath
+	w.forgetVanishedDirs(existing)
+	return nil
+}
+
+// forgetVanishedDirs drops watches of directories that are gone from disk. Directories in
+// existing were just seen there; the rest may be new ones attached by events meanwhile.
+func (w *FolderWatcher) forgetVanishedDirs(existing map[string]struct{}) {
+	unseen := make(map[string]string)
+	w.mu.Lock()
+	for key, origPath := range w.watchedDirs {
+		if _, ok := existing[key]; !ok {
+			unseen[key] = origPath
+		}
+	}
+	w.mu.Unlock()
+
+	for key, origPath := range unseen {
+		if _, err := os.Lstat(origPath); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		w.mu.Lock()
+		if _, ok := w.watchedDirs[key]; ok && !w.closed {
+			_ = w.fsWatcher.Remove(origPath)
+			delete(w.watchedDirs, key)
+		}
+		w.mu.Unlock()
+	}
+}
+
+// attachTree watches startDir and every directory below it that wf does not ignore, and
+// returns the files it found there, relative to the root of wf. Visited directories are
+// recorded in seen.
+//
+// A directory is watched before it is listed. In the opposite order anything created between
+// the two steps would be neither listed nor reported, and a directory lost this way would stay
+// unwatched together with everything that is put into it later.
+func (w *FolderWatcher) attachTree(wf *watchedFolder, startDir string, seen map[string]struct{}) []string {
+	var files []string
+	dirs := []string{filepath.Clean(startDir)}
+	for len(dirs) > 0 {
+		dir := dirs[len(dirs)-1]
+		dirs = dirs[:len(dirs)-1]
+		if !w.attachDir(wf, dir) {
+			return files
+		}
+		seen[normalizeWatchKey(dir)] = struct{}{}
+
+		// On error ReadDir still returns the entries it could read.
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			p := filepath.Join(dir, entry.Name())
+			rel, inside := relativeToRoot(wf.root, p)
+			if !inside || wf.matcher.Ignored(rel, entry.IsDir()) {
+				continue
+			}
+			if entry.IsDir() {
+				dirs = append(dirs, p)
 			} else {
-				addErrs = append(addErrs, watchAddErr{path: origPath, err: err})
+				files = append(files, rel)
 			}
 		}
 	}
+	return files
+}
 
-	w.folders = desiredFolders
-	w.mu.Unlock()
-
-	for _, ae := range addErrs {
-		w.publishError("", ae.path, "watch_add", ae.err)
+// attachDir adds a watch for dir unless there is one. It returns false when the caller should
+// stop: the watcher is closed, or a Reload has replaced wf and attaches the tree itself.
+func (w *FolderWatcher) attachDir(wf *watchedFolder, dir string) bool {
+	key := normalizeWatchKey(dir)
+	w.mu.Lock()
+	if w.closed || w.folders[wf.id] != wf {
+		w.mu.Unlock()
+		return false
 	}
-	return nil
+	var err error
+	if _, exists := w.watchedDirs[key]; !exists {
+		if err = w.fsWatcher.Add(dir); err == nil {
+			w.watchedDirs[key] = dir
+		}
+	}
+	w.mu.Unlock()
+	w.publishError(wf.id, dir, "watch_add", err)
+	return true
 }
 
 // Close stops all pending timers, closes the fsnotify watcher, cancels in-flight
@@ -255,10 +345,23 @@ func (w *FolderWatcher) Close() error {
 	return err
 }
 
+// eventLoop only moves events from fsnotify into a queue and never waits for w.mu.
+//
+// On Windows fsnotify delivers events and serves Add and Remove on the same thread. If the
+// goroutine that calls Add were also the one that receives events, a burst of changes would
+// leave both sides waiting for each other forever.
 func (w *FolderWatcher) eventLoop() {
 	defer w.wg.Done()
 
+	var backlog []fsnotify.Event
 	for {
+		var (
+			out  chan<- fsnotify.Event
+			next fsnotify.Event
+		)
+		if len(backlog) > 0 {
+			out, next = w.queue, backlog[0]
+		}
 		select {
 		case <-w.ctx.Done():
 			return
@@ -266,12 +369,32 @@ func (w *FolderWatcher) eventLoop() {
 			if !ok {
 				return
 			}
-			w.handleEvent(ev)
+			// Writing one large file reports the same event thousands of times.
+			if n := len(backlog); n == 0 || backlog[n-1] != ev {
+				backlog = append(backlog, ev)
+			}
+		case out <- next:
+			if backlog = backlog[1:]; len(backlog) == 0 {
+				backlog = nil
+			}
 		case err, ok := <-w.fsWatcher.Errors:
 			if !ok {
 				return
 			}
 			w.publishError("", "", "fsnotify", err)
+		}
+	}
+}
+
+func (w *FolderWatcher) handleLoop() {
+	defer w.wg.Done()
+
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case ev := <-w.queue:
+			w.handleEvent(ev)
 		}
 	}
 }
@@ -291,11 +414,20 @@ func (w *FolderWatcher) handleEvent(ev fsnotify.Event) {
 	info, statErr := os.Stat(absPath)
 	isDir := statErr == nil && info.IsDir()
 
+	// A directory that was deleted or renamed away takes its watch with it. If there is a
+	// directory under the same name again, it is a new one and needs a watch of its own.
+	replaced := ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)
+
+	// Links to directories are reported but not followed.
+	isNewDir := false
+	if isDir && (replaced || ev.Has(fsnotify.Create)) {
+		link, err := os.Lstat(absPath)
+		isNewDir = err == nil && link.IsDir()
+	}
+
 	type folderMatch struct {
-		id       string
-		root     string
-		relPOSIX string
-		matcher  *filter.Matcher
+		folder  *watchedFolder
+		changed []string
 	}
 
 	w.mu.Lock()
@@ -304,7 +436,7 @@ func (w *FolderWatcher) handleEvent(ev fsnotify.Event) {
 		return
 	}
 
-	if !isDir {
+	if !isDir || replaced {
 		// Directory may have been removed, renamed away, or replaced by a file.
 		// Explicitly unwatch pathKey and any nested descendant watches to avoid leaking
 		// OS directory handles (notably Windows ReadDirectoryChangesW handles).
@@ -329,86 +461,41 @@ func (w *FolderWatcher) handleEvent(ev fsnotify.Event) {
 	matches := make([]folderMatch, 0, len(w.folders))
 	for _, wf := range w.folders {
 		relPOSIX, inside := relativeToRoot(wf.root, absPath)
-		if !inside || relPOSIX == "" {
+		if !inside || wf.matcher.Ignored(relPOSIX, isDir) {
 			continue
 		}
-		if wf.matcher.Ignored(relPOSIX, isDir) {
-			continue
+		switch {
+		case relPOSIX != "":
+			matches = append(matches, folderMatch{folder: wf, changed: []string{relPOSIX}})
+		case isNewDir: // the pinned folder itself was recreated
+			matches = append(matches, folderMatch{folder: wf})
 		}
-		matches = append(matches, folderMatch{
-			id:       wf.id,
-			root:     wf.root,
-			relPOSIX: relPOSIX,
-			matcher:  wf.matcher,
-		})
 	}
 	w.mu.Unlock()
 
-	if len(matches) == 0 {
-		return
-	}
-
-	// Collect subtree outside w.mu so filesystem walks never block Reload/Close/flush.
-	type collectedMatch struct {
-		folderID string
-		recorded []string
-		subDirs  map[string]string
-	}
-	collected := make([]collectedMatch, 0, len(matches))
-	walkSubtree := isDir && statErr == nil && (ev.Has(fsnotify.Create) || ev.Has(fsnotify.Rename))
-	for _, m := range matches {
-		cm := collectedMatch{
-			folderID: m.id,
-			recorded: []string{m.relPOSIX},
+	// Read new directories outside w.mu so a slow disk never blocks Reload, Close or flush.
+	if isNewDir {
+		for i := range matches {
+			found := w.attachTree(matches[i].folder, absPath, make(map[string]struct{}))
+			matches[i].changed = append(matches[i].changed, found...)
 		}
-		if walkSubtree {
-			subDirs := make(map[string]string)
-			subFiles := collectSubtree(m.root, absPath, m.matcher, subDirs)
-			cm.subDirs = subDirs
-			cm.recorded = append(cm.recorded, subFiles...)
-		}
-		collected = append(collected, cm)
 	}
-
-	type watchAddErr struct {
-		folderID string
-		path     string
-		err      error
-	}
-	var addErrs []watchAddErr
 
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
-		w.mu.Unlock()
 		return
 	}
-	for _, cm := range collected {
-		wf, ok := w.folders[cm.folderID]
-		if !ok {
+	for _, m := range matches {
+		// Reload may have replaced the folder meanwhile: the change belongs to the new one.
+		wf, ok := w.folders[m.folder.id]
+		if !ok || wf.rootKey != m.folder.rootKey || len(m.changed) == 0 {
 			continue
 		}
-		for key, dirPath := range cm.subDirs {
-			if _, exists := w.watchedDirs[key]; !exists {
-				if addErr := w.fsWatcher.Add(dirPath); addErr == nil {
-					w.watchedDirs[key] = dirPath
-				} else {
-					addErrs = append(addErrs, watchAddErr{
-						folderID: cm.folderID,
-						path:     dirPath,
-						err:      addErr,
-					})
-				}
-			}
-		}
-		for _, rp := range cm.recorded {
-			wf.pending[rp] = struct{}{}
+		for _, rel := range m.changed {
+			wf.pending[rel] = struct{}{}
 		}
 		w.resetDebounceLocked(wf)
-	}
-	w.mu.Unlock()
-
-	for _, ae := range addErrs {
-		w.publishError(ae.folderID, ae.path, "watch_add", ae.err)
 	}
 }
 
@@ -481,58 +568,6 @@ func (w *FolderWatcher) publishError(pinnedFolderID, path, op string, err error)
 		Error:          err.Error(),
 		OccurredAt:     time.Now().UTC(),
 	})
-}
-
-func collectWatchDirs(root string, matcher *filter.Matcher, dst map[string]string) {
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		if p != root {
-			rel, inside := relativeToRoot(root, p)
-			if !inside {
-				return filepath.SkipDir
-			}
-			if matcher.Ignored(rel, true) {
-				return filepath.SkipDir
-			}
-		}
-		clean := filepath.Clean(p)
-		dst[normalizeWatchKey(clean)] = clean
-		return nil
-	})
-}
-
-func collectSubtree(root, startDir string, matcher *filter.Matcher, dirs map[string]string) []string {
-	var files []string
-	_ = filepath.WalkDir(startDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		rel, inside := relativeToRoot(root, p)
-		if !inside {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if rel != "" && matcher.Ignored(rel, true) {
-				return filepath.SkipDir
-			}
-			clean := filepath.Clean(p)
-			dirs[normalizeWatchKey(clean)] = clean
-			return nil
-		}
-		if rel != "" && !matcher.Ignored(rel, false) {
-			files = append(files, rel)
-		}
-		return nil
-	})
-	return files
 }
 
 func relativeToRoot(root, target string) (string, bool) {

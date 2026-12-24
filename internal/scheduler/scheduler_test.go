@@ -398,3 +398,68 @@ func TestSchedulerConcurrentStartStopNoRace(t *testing.T) {
 	wg.Wait()
 	sched.Stop()
 }
+
+// A new session may start while Stop still waits for a long run of the previous one. The new
+// session must work, and any Stop must wait for every run that is still in flight.
+func TestSchedulerStartWhileStopWaitsForLongRun(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	for _, id := range []string{"long", "short"} {
+		if err := st.SaveJob(ctx, domain.SyncJob{
+			ID: id, Name: id, Type: domain.JobCloudSync, SyncMode: domain.SyncMirrorUp,
+			ScheduleCron: "@every 20ms", Enabled: true,
+		}); err != nil {
+			t.Fatalf("SaveJob: %v", err)
+		}
+	}
+	runner := newMockTaskRunner()
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	runner.onJob = func(_ context.Context, id, _ string) error {
+		if id == "long" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		return nil
+	}
+	sched := NewScheduler(st, runner, nil)
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-started
+
+	stopped := make(chan struct{}, 2)
+	stop := func() {
+		sched.Stop()
+		stopped <- struct{}{}
+	}
+	go stop()
+	waitUntil(t, 2*time.Second, func() bool {
+		sched.mu.Lock()
+		defer sched.mu.Unlock()
+		return sched.session == nil
+	}, "first Stop to end the session")
+
+	before := runner.getJobCalls("short")
+	if err := sched.Start(ctx); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return runner.getJobCalls("short") > before+1
+	}, "new session to fire jobs")
+
+	go stop()
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while a run was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	for range 2 {
+		select {
+		case <-stopped:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Stop did not return after the run finished")
+		}
+	}
+}
